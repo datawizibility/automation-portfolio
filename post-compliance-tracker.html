@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Indian Compliance Tracker v17 | datawizibility</title>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <header>
+    <nav>
+      <div class="logo"><a href="index.html">datawizibility</a></div>
+      <ul><li><a href="index.html">← All Posts</a></li></ul>
+    </nav>
+  </header>
+
+  <article class="blog-post">
+    <div class="post-header">
+      <div class="post-meta">
+        <span class="tag">Google Apps Script</span>
+        <span class="tag">GST / Compliance</span>
+        <span class="tag">Google Drive</span>
+      </div>
+      <h1>Building the Indian Compliance Tracker (v17)</h1>
+      <p class="subtitle">From chaotic spreadsheets to a multi-location system that auto-creates tasks, folders, and digests.</p>
+    </div>
+
+    <div class="post-content">
+      <h2>What we were trying to solve</h2>
+      <p>Indian companies (especially multi-location / multi-GSTIN groups) struggle with compliance tracking. Returns, professional tax, labour law filings, and other obligations are scattered across people, locations, and Google Sheets. Missed deadlines create penalties. Manual follow-ups consume hours every week.</p>
+      <p>The goal was a single system that:</p>
+      <ul>
+        <li>Tracks obligations across multiple locations and GSTINs</li>
+        <li>Automatically rolls forward recurring tasks</li>
+        <li>Creates Drive folders and evidence repositories when a task is marked Filed</li>
+        <li>Sends daily digests and alerts</li>
+        <li>Works inside Google Workspace with zero extra software</li>
+      </ul>
+
+      <h2>What we tried</h2>
+      <p>We went through many iterations (v3 → v19). Early versions were simple task lists. Later ones added multi-location support, dashboard web apps, and Script_Source sheets so the code could be copied into new files.</p>
+      <p>Key challenges:</p>
+      <ul>
+        <li>Bound scripts do not travel when you copy a sheet via download/upload</li>
+        <li>Time-driven triggers multiply when you have many versions of the same sheet</li>
+        <li>Creating Drive folders and updating status in one transaction while keeping the sheet responsive</li>
+        <li>Making the system understandable for CA firm staff who are not developers</li>
+      </ul>
+
+      <h2>What we achieved (v17)</h2>
+      <p>v17 became the recommended production version. It includes:</p>
+      <ul>
+        <li>Multi-location / multi-GSTIN architecture</li>
+        <li>Dashboard instructions and web-app style submission</li>
+        <li>Automatic roll-forward of recurring tasks</li>
+        <li>Drive folder creation on “Filed” status</li>
+        <li>Script_Source sheet so the full Apps Script can be re-installed cleanly</li>
+        <li>Daily compliance alert emails</li>
+      </ul>
+      <p>We also cleaned the Drive of dozens of older versions, kept the last few, and documented the exact process to stop runaway triggers.</p>
+
+      <p><strong>Live sheet:</strong> <a href="https://docs.google.com/spreadsheets/d/15oMJsGafKlJnB51FCAYAs0b-4JCpWyF-6JRxdeA9cHc" target="_blank">Indian_Compliance_Tracker_v17</a></p>
+      <p><strong>Source notes:</strong> <a href="https://docs.google.com/document/d/1hVJVKB2W541pXob29mNLuZ0dSuT544gOYiSZJvSrNEA" target="_blank">Compliance Code & HTML</a></p>
+
+      <h2>Lessons</h2>
+      <p>Production Apps Script for compliance needs strong version control outside the sheet, clear trigger hygiene, and a documented “how to install” path. The Script_Source pattern solved the “script disappears on copy” problem.</p>
+    </div>
+  </article>
+
+  <footer>
+    <p><a href="index.html">← Back to all posts</a></p>
+  </footer>
+</body>
+</html>
