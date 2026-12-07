@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gmail Automation & Invoice Extraction | datawizibility</title>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <header>
+    <nav>
+      <div class="logo"><a href="index.html">datawizibility</a></div>
+      <ul><li><a href="index.html">← All Posts</a></li></ul>
+    </nav>
+  </header>
+
+  <article class="blog-post">
+    <div class="post-header">
+      <div class="post-meta">
+        <span class="tag">Google Apps Script</span>
+        <span class="tag">Gmail</span>
+        <span class="tag">Drive</span>
+      </div>
+      <h1>Gmail Automation & Invoice Extraction</h1>
+      <p class="subtitle">Automatically routing client emails into Drive folders and extracting structured data from invoice PDFs.</p>
+    </div>
+
+    <div class="post-content">
+      <h2>What we were trying to solve</h2>
+      <p>CA firms receive client documents (invoices, statements, ledgers) by email. Manually downloading attachments, creating client folders, and filing them is repetitive and error-prone. Separately, extracting structured data (invoice number, amount, vendor, line items) from PDFs for accounting is time-consuming.</p>
+
+      <h2>What we built</h2>
+      <h3>GmailAutomation</h3>
+      <ul>
+        <li>Client master sheet with PAN, name, email(s), and Drive Folder ID</li>
+        <li>Apps Script that scans Gmail threads</li>
+        <li>Matches sender email to a client</li>
+        <li>Processes matching emails (downloads attachments into the client’s Drive folder)</li>
+        <li>Full audit log of every run (client not found, successfully processed, etc.)</li>
+      </ul>
+      <p><strong>Sheet:</strong> <a href="https://docs.google.com/spreadsheets/d/1JR5EjPBbY6QgGhjcl_c8saktVx7_9fW9iFOJMvfI2RU" target="_blank">GmailAutomation</a></p>
+
+      <h3>InvoiceExtraction</h3>
+      <ul>
+        <li>Processes invoice / ledger / bank statement PDFs</li>
+        <li>Extracts: File Name, Invoice Number, Date, Amount, Vendor Name, Tax Amount, Due Date, and Line Items (as JSON)</li>
+        <li>Example outputs: ICICI Bank statements and broker ledgers with transaction-level detail</li>
+      </ul>
+      <p><strong>Sheet:</strong> <a href="https://docs.google.com/spreadsheets/d/1mjaglNz6XI54jKwi5Cc3rG47LTIu1Q_wQ6otzdwouM4" target="_blank">InvoiceExtraction</a></p>
+
+      <h2>What we achieved</h2>
+      <p>Client emails with attachments are automatically filed into the correct Drive folder based on sender. Non-client emails are logged and skipped. The invoice extraction pipeline turns unstructured PDFs into structured rows that can feed accounting systems or further automation.</p>
+      <p>Both systems run inside Google Workspace with full audit trails.</p>
+    </div>
+  </article>
+
+  <footer>
+    <p><a href="index.html">← Back to all posts</a></p>
+  </footer>
+</body>
+</html>
