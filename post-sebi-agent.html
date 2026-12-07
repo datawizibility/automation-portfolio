@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SEBI DRHP Intelligence Agent | datawizibility</title>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <header>
+    <nav>
+      <div class="logo"><a href="index.html">datawizibility</a></div>
+      <ul><li><a href="index.html">← All Posts</a></li></ul>
+    </nav>
+  </header>
+
+  <article class="blog-post">
+    <div class="post-header">
+      <div class="post-meta">
+        <span class="tag">AI Agents</span>
+        <span class="tag">SEBI</span>
+      </div>
+      <h1>SEBI DRHP Daily Intelligence Agent</h1>
+      <p class="subtitle">Standing daily agent that monitors new Draft Red Herring Prospectuses, scores them, and maintains a historical intelligence database.</p>
+    </div>
+
+    <div class="post-content">
+      <h2>What we were trying to solve</h2>
+      <p>New DRHP filings appear on the SEBI website. Manually checking every day, extracting financials, offer structure, risks, and peer context is time-consuming. Institutional-quality analysis requires consistency and a historical log.</p>
+
+      <h2>What we built</h2>
+      <p>A dedicated Grok Bot agent that:</p>
+      <ul>
+        <li>Runs once daily against the SEBI DRHP listing</li>
+        <li>Processes only newly added filings</li>
+        <li>Extracts offer structure, last 3 years financials, business intelligence, industry context, and risk flags</li>
+        <li>Produces a composite score and institutional-investor oriented summary</li>
+        <li>Maintains a persistent historical log so already-analyzed companies are skipped</li>
+      </ul>
+
+      <h2>What we achieved</h2>
+      <p>The agent has been running continuously, catching new filings (including MSEDCL, Razorpay, Meganet Technologies, NLC India Renewables, and others) and producing consistent scored analyses without daily manual effort.</p>
+    </div>
+  </article>
+
+  <footer>
+    <p><a href="index.html">← Back to all posts</a></p>
+  </footer>
+</body>
+</html>
