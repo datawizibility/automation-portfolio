@@ -181,11 +181,116 @@ footer a {
   text-decoration: none;
 }
 
+.posts {
+  padding: 4rem 2rem 6rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.post-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1.8rem;
+}
+
+.post-card {
+  background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 16px;
+  padding: 1.8rem;
+  backdrop-filter: blur(10px);
+  transition: transform 0.25s, border-color 0.25s;
+}
+
+.post-card:hover {
+  transform: translateY(-6px);
+  border-color: rgba(0,210,255,0.4);
+}
+
+.post-meta {
+  margin-bottom: 0.8rem;
+}
+
+.excerpt {
+  color: #bbb;
+  margin: 0.8rem 0 1.2rem;
+  font-size: 0.95rem;
+}
+
+.read-more {
+  color: #00ff88;
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 0.9rem;
+}
+
+.tags-section {
+  padding: 2rem 2rem 1rem;
+  max-width: 1100px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.tag-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  justify-content: center;
+  margin-top: 1rem;
+}
+
+.tag {
+  display: inline-block;
+  background: rgba(0,210,255,0.12);
+  color: #00d2ff;
+  padding: 0.25rem 0.7rem;
+  border-radius: 20px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  margin-right: 0.4rem;
+  text-decoration: none;
+}
+
+.blog-post {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 6rem 2rem 4rem;
+}
+
+.post-header h1 {
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+  margin: 0.5rem 0 1rem;
+}
+
+.subtitle {
+  color: #aaa;
+  font-size: 1.1rem;
+  margin-bottom: 2rem;
+}
+
+.post-content h2 {
+  margin: 2.2rem 0 0.8rem;
+  font-size: 1.5rem;
+  color: #fff;
+}
+
+.post-content p, .post-content li {
+  color: #ccc;
+  margin-bottom: 1rem;
+  line-height: 1.7;
+}
+
+.post-content ul {
+  padding-left: 1.4rem;
+  margin-bottom: 1.5rem;
+}
+
+.post-content a {
+  color: #00d2ff;
+}
+
 @media (max-width: 768px) {
-  nav ul {
-    gap: 1.2rem;
-  }
-  .hero {
-    padding-top: 7rem;
-  }
+  nav ul { gap: 1.2rem; }
+  .hero { padding-top: 7rem; }
+  .blog-post { padding-top: 5rem; }
 }
