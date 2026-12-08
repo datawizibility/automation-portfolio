@@ -1,0 +1,145 @@
+---
+title: 'Power Query vs Python: where the line actually is'
+description: 'Not a feature comparison. Three questions decide it — volume, repetition, and who has to keep the thing running after you leave the engagement.'
+date: 2026-12-10
+tags: ['power-query', 'python']
+stack: ['Power Query', 'Python', 'Excel']
+---
+
+This question arrives in almost every discovery call, usually phrased as "should we do this in Power
+Query or in Python?" — as though there were a right answer independent of the job.
+
+There is a right answer, but it is not about which tool is more capable. Both can transform a
+purchase register. The difference is what each one costs to **own**.
+
+Three questions decide it, and they are not the ones people ask.
+
+## The wrong axis: "which is faster?"
+
+Raw speed is real but rarely decisive. A transform that takes 4 seconds in pandas and 40 in Power Query
+is not a 10x problem if it runs once a month and the user is already sitting in Excel.
+
+Speed only matters when it crosses a threshold the user feels: a refresh that takes longer than a coffee
+break, a job that must finish before the office opens, a file that will not open at all.
+
+So put performance third. Ask these instead.
+
+## Axis 1 — Volume, and where the ceiling actually is
+
+| Rows | Reality |
+| --- | --- |
+| under 50,000 | Both are comfortable. Pick on other grounds |
+| 50,000 – 300,000 | Power Query works if you are disciplined; Python is easier |
+| 300,000 – 2,000,000 | Power Query will fight you. Excel's grid limit is 1,048,576 rows per sheet |
+| over 2,000,000 | Python or a database. Excel is the wrong container |
+
+The interesting number is not the row limit. It is the **point where refresh time becomes a reason not
+to open the file** — and for most workbooks that lands somewhere around a few hundred thousand rows with
+a handful of merges.
+
+I covered the mechanics of that in [500,000 rows in pandas](/blog/python-vs-excel-500k-rows/). The
+short version: `read_excel` is the bottleneck, `pd.merge` is a hash join, and Excel recalculates a
+dependency chain serially.
+
+## Axis 2 — Repetition, and who presses the button
+
+This is the axis that decides most projects, and it is almost never discussed.
+
+| Cadence | Who runs it | Better fit |
+| --- | --- | --- |
+| Once, to answer a question | You | Whichever you are faster in |
+| Monthly, by the client | The client | **Power Query** |
+| Monthly, by you | You | Either |
+| Daily, unattended | A scheduler | **Python** |
+| On demand, ad hoc, unknown inputs | The client | **Power Query** |
+
+The monthly-by-the-client row is the whole argument for Power Query, and it is not a technical argument.
+
+A CA firm will open a workbook. They will not open a terminal, activate a virtual environment, remember
+which folder the script runs from, and read a traceback when it fails. If the automation's only maintainer
+is you, then every month it runs is a month you are on retainer — which is fine if that is the business
+model, and a trap if it is not.
+
+Power Query's real feature is not `Table.Unpivot`. It is that it ships **inside the file the client
+already opens**.
+
+## Axis 3 — The maintenance surface
+
+Count what has to keep working for each option to keep working.
+
+**Power Query**
+- Excel, installed
+- The query, inside the workbook
+- The source files at the same path
+- Nothing else
+
+**Python**
+- A Python installation of the right version
+- The packages, at compatible versions
+- A place to run it (laptop, Colab, CI, server)
+- A way to get the output to the person who needs it
+- Someone who can read a stack trace
+
+That list is not an argument against Python. It is an argument for charging for Python.
+
+The failure mode on the left is "the query broke when the file was renamed". The failure mode on the
+right is "nothing has run since March and nobody noticed".
+
+## The tell: where the deliverable lives
+
+If you only remember one line from this post:
+
+> **The output decides.** If the deliverable is a workbook a human opens and argues with, use Power
+> Query. If the deliverable is a file, a number, an API response, or a scheduled job, use Python.
+
+Concretely:
+
+| Deliverable | Tool |
+| --- | --- |
+| "A reconciliation sheet the partner reviews" | Power Query |
+| "A 13-week cash flow the promoter reads" | Power Query feeding a model, or a built model |
+| "900 PDFs parsed into a CSV" | Python |
+| "A daily email with yesterday's exceptions" | Python (scheduled) |
+| "Data pushed into Tally" | Python or Node, not PQ |
+| "A dashboard refreshed on demand" | Power Query or Power BI |
+| "A one-off answer to 'what did we spend on freight'" | Either — pick the faster one |
+
+## The hybrid that actually gets shipped
+
+These are not exclusive, and the mature answer is usually both:
+
+1. **Python does the part that has no business being in a spreadsheet** — parsing 4,000 PDFs, hitting an
+   API, crunching two million rows.
+2. **It writes a clean, small table** — a CSV or a parquet, or straight into a sheet.
+3. **Power Query picks that up and produces the workbook the client reads.**
+
+The client gets a file they understand. You get a pipeline that can grow. And the boundary is a single
+file, which is the easiest thing in the world to debug.
+
+This is exactly how the [Tally extraction](/blog/tally-xml-port-9000/) is wired: a collector process
+reads Tally, writes a store, and everything downstream reads the store.
+
+## The two mistakes
+
+**Python for a 5,000-row monthly report.** You have added an environment, a scheduler, an output
+delivery path, and a single point of failure, to save maybe ten minutes a month. The client will ask
+"why can't this just be in Excel", and they will be right.
+
+**Power Query for two million rows.** It will work, slowly, until the day it does not — and the failure
+will be "Excel ran out of resources", at 9 a.m., on the day something is due.
+
+Both mistakes come from the same place: optimising for what is interesting to build rather than what is
+cheap to keep.
+
+## The rule
+
+Ask three questions, in this order:
+
+1. **How many rows, and is it growing?** Above a few hundred thousand, stop and reconsider the container.
+2. **Who presses the button, and how often?** If it is the client, the answer is a workbook.
+3. **Where does the output live?** In Excel, Power Query. Anywhere else, Python.
+
+If the answers conflict — say, 800,000 rows that must land in a workbook — then it is the hybrid: Python
+for the volume, Power Query for the last mile.
+
+What it almost never is: a single tool chosen because it is the one you like.

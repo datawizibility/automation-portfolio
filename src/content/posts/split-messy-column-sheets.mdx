@@ -1,0 +1,160 @@
+---
+title: 'Split one messy column into a proper table'
+description: 'SPLIT breaks the moment the data is ragged. Extract by pattern instead — three regex formulas that survive real invoices, and the point where you should stop using a sheet.'
+date: 2026-12-11
+tags: ['sheets', 'recipe']
+stack: ['Google Sheets', 'Regex']
+---
+
+Every messy file arrives the same way: one column containing everything.
+
+```
+27AAPFU0939F1ZV - INV/2026-27/0142 - 04-11-2026
+```
+
+GSTIN, invoice number, date, jammed into a cell because that is how it came out of a portal, a PDF, or
+somebody's Tally export.
+
+The instinct is `SPLIT`. It is the wrong tool, and it will look like it worked.
+
+## Why SPLIT fails
+
+`=SPLIT(A2, " - ")` returns three cells. Correct, on this row.
+
+Now here is the next row, from the same file:
+
+```
+29AABCU9603R1ZM - INV/2026-27/0143 - 04-11-2026 - CREDIT NOTE
+```
+
+Four parts. The credit note suffix shifts nothing here, but the *next* variation — an invoice number that
+contains a dash, `INV-27-0144` — splits into four parts too, and now "04-11-2026" lands in column F
+instead of E. Every downstream formula reads the wrong field. Nothing errors. The report is just wrong.
+
+This is the defining property of positional extraction: **it is silently wrong**, and it is wrong on a
+minority of rows, which is the hardest kind to notice.
+
+## Rule: extract by pattern, not by position
+
+Each field is stamped in a recognisable shape. Ask for the shape, not the position.
+
+### 1. GSTIN
+
+A GSTIN is two digits, five letters, four digits, one letter, one alphanumeric, a `Z`, and a checksum
+character. That is a regular expression:
+
+```gs
+=REGEXEXTRACT(UPPER(A2), "\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
+```
+
+Why this beats SPLIT even when SPLIT works: it finds the GSTIN wherever it is. Prefix, suffix, middle of
+a narration, wrapped in brackets — it does not care.
+
+### 2. Invoice number
+
+Invoice formats vary by supplier, so anchor on the prefix you can see and take everything that is legal in
+one:
+
+```gs
+=REGEXEXTRACT(UPPER(A2), "INV[0-9A-Z/-]+")
+```
+
+If some suppliers use `BILL` or a pure number, run a second pattern and take whichever returns:
+
+```gs
+=IFERROR(REGEXEXTRACT(UPPER(A2), "INV[0-9A-Z/-]+"),
+  IFERROR(REGEXEXTRACT(UPPER(A2), "BILL[0-9A-Z/-]+"), "REVIEW"))
+```
+
+That last fallback — the literal string `REVIEW` — is the most important part of the formula. It turns an
+invisible failure into a visible one.
+
+### 3. Date
+
+Extract the token, then build a real date from its parts. Do **not** let `DATEVALUE` guess, because
+`04-11-2026` is ambiguous and Sheets' locale settings will eventually disagree with you.
+
+```gs
+=REGEXEXTRACT(A2, "\d{2}[-/]\d{2}[-/]\d{4}")
+```
+
+Say that lands in `B2`. Then:
+
+```gs
+=DATE(VALUE(RIGHT(B2, 4)), VALUE(MID(B2, 4, 2)), VALUE(LEFT(B2, 2)))
+```
+
+`dd-mm-yyyy` assumed, which is the Indian convention. If the file is mixed — some `mm/dd` — you have a
+data problem, not a formula problem, and the honest move is to flag it rather than pick one.
+
+## Do it for the whole column at once
+
+Wrapping in `ARRAYFORMULA` means one formula per field, not one per row — which matters when the client
+pastes 4,000 rows next month.
+
+```gs
+=ARRAYFORMULA(
+  IF(A2:A = "", "",
+    IFERROR(REGEXEXTRACT(UPPER(A2:A), "\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]"), "REVIEW")
+  )
+)
+```
+
+Three of those — one per field — and the sheet becomes self-maintaining.
+
+## Now validate, because extraction alone is not enough
+
+A GSTIN that matches the pattern may still be wrong. The 15th character is a **checksum**, and a
+transposed digit passes the pattern and fails the checksum.
+
+Add a validation column, and let it disagree with the extraction column — that is the whole point of
+splitting them:
+
+```gs
+=IF(LEN(C2) <> 15, "BAD LENGTH", "CHECK DIGIT NEEDED")
+```
+
+For the checksum itself you need Apps Script or a custom function, because a sheet formula cannot loop
+over 14 characters cleanly. The algorithm and a working JavaScript implementation are in
+[validating a GSTIN properly](/blog/gstin-checksum-validator/), which this sheet can call.
+
+The pattern is worth internalising: **extraction and validation are separate columns.** Merging them hides
+exactly the failures you built the validation to catch.
+
+## Convert the date column, then delete the helper
+
+The extracted date above is text. `DATE(...)` makes it a real date, which is what you need for sorting,
+filtering and any ageing calculation.
+
+Once it is a real date, **copy the helper column and paste as values, then delete the helper**. A sheet
+full of helper columns is a sheet nobody can read in six months.
+
+## When to stop using a sheet
+
+This approach holds up well — until it does not. The signals:
+
+| Signal | Do this instead |
+| --- | --- |
+| More than ~3 patterns per field to try | Move to Power Query or Python |
+| Fewer than 90% of rows extract cleanly | The data needs a decision, not a formula |
+| New format arrives every month | A rules table, not a formula |
+| More than a few thousand rows | Power Query, for speed of editing |
+| Nested structure (line items inside an invoice) | Python — a sheet cannot model it |
+
+That last row is the real boundary. Any time the data is one-to-many — an invoice with five line items —
+a single row per record stops being true, and a spreadsheet becomes the wrong container no matter how
+clever the formula.
+
+## The general pattern
+
+This is the same shape as the [invoice extraction pipeline](/blog/post-gmail-invoice/), just at a smaller
+scale:
+
+1. **Extract** each field by pattern, with a `REVIEW` fallback
+2. **Validate** each field independently
+3. **Convert** to the real type once, explicitly
+4. **Count the failures** and surface them
+
+The `REVIEW` label is doing more work than it looks like. An automation that fails loudly on 6% of rows is
+worth ten that quietly get 99% right, because the 6% is where the money is and where the human is needed
+anyway.

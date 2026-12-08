@@ -1,0 +1,108 @@
+---
+title: 'What query folding actually means'
+description: 'One idea, no code: where the work happens. Why a 40,000-row pull filtered in memory is different from a filter sent to the source — and the three words that break it.'
+date: 2026-12-12
+tags: ['power-query', 'fundamentals']
+stack: ['Power Query']
+---
+
+Strip away the vocabulary and folding is one question:
+
+> **Where does the work happen — at the source, or in your laptop's memory?**
+
+Everything else follows from that.
+
+## The two worlds
+
+Imagine a ledger table with 40,000 rows in SQL Server, and you only want invoices from October.
+
+**Without folding**, Power Query asks the server for the whole table. 40,000 rows travel across the
+network into Excel, and then Power Query filters them down to the 900 you wanted.
+
+**With folding**, Power Query sends something closer to this:
+
+```sql
+SELECT * FROM ledger WHERE invoice_date >= '2026-10-01' AND invoice_date < '2026-11-01'
+```
+
+The database does the filtering. 900 rows travel.
+
+Both produce the same result. The difference is that one moved 40,000 rows to answer a question about
+900.
+
+## Why it matters, and why it does not
+
+Folding is a **performance** property. It is not a correctness property. A query that does not fold still
+gives the right answer — it just takes longer, sometimes much longer, and sometimes long enough that the
+refresh becomes something the user avoids.
+
+That distinction matters when you are debugging. If a number is wrong, folding is not your problem. If a
+number takes four minutes to appear, it probably is.
+
+## Which sources fold
+
+| Source | Folds? |
+| --- | --- |
+| SQL Server, PostgreSQL, Oracle, Azure SQL | Yes |
+| SharePoint lists, OData, Dataverse | Yes |
+| Fabric dataflows, Power BI datasets | Yes |
+| Snowflake, BigQuery, Redshift | Yes |
+| **Excel workbook, CSV, folder of files, PDF, web page** | **No** |
+
+That bottom row is where most readers of this blog actually live, and it is why a lot of folding advice
+does not apply to them. A file on disk has no query engine to push work into. Power Query reads it and
+does everything itself.
+
+If your source is `Folder.Files` or `Excel.CurrentWorkbook()`, folding is not a thing you can have, and
+you should be optimising something else entirely — which I wrote about in
+[why your Power Query refresh takes four minutes](/blog/power-query-performance-folding/).
+
+## The three things that break folding
+
+On a source that *does* fold, these are the usual culprits.
+
+**1. A custom function in a column.** The moment `Table.AddColumn` calls something the source cannot
+translate, everything after it happens locally.
+
+**2. `Table.Buffer`.** It deliberately materialises the table into memory. That is the point of it — and it
+is also the end of folding from that step onward.
+
+**3. Operations with no SQL equivalent.** `Text.Select` to strip non-alphanumerics, a regex, a fuzzy
+match, a custom sort. The source has no idea what these mean.
+
+There is a fourth, subtler one: **the order of steps**. Removing a column early is free and keeps folding
+alive. Removing it after a break is not. The Applied Steps list is a program, and the break point is a
+cliff — everything before it is cheap, everything after it is local.
+
+## The one test
+
+In the Power Query editor, click a step in **Applied Steps**, then right-click it. If **View Native Query**
+is available, that step folded and you can read the SQL it generated.
+
+- **Available** — this step is delegated to the source
+- **Greyed out** — folding broke somewhere at or before this step
+- **Not in the menu at all** — your source never folded (a file), so stop looking
+
+Reading the generated SQL is the fastest way to understand what folding actually did. It is also the
+fastest way to catch a surprise: a merge that became a cross join, or a filter that silently vanished.
+
+## The mental model to keep
+
+Think of it as a boundary you are always moving.
+
+```
+[ source ] --( folded steps: cheap )--> | boundary | --( local steps: memory )--> [ result ]
+```
+
+Every query has that boundary somewhere. Folding tools let you push it right, towards the source. What
+you are trying to avoid is a boundary that sits far to the left — pulling ten million rows across the
+network so that you can filter them in a spreadsheet engine.
+
+And on a file-based source, the boundary is at the very start. Which is fine. It just means the question
+changes from *"did it fold?"* to *"how much work am I asking one core to do?"*
+
+## The one-sentence version
+
+Folding means the database did the work instead of your machine. It changes nothing about the answer,
+only about how long you wait — and it only exists when the thing on the other end can be asked a
+question.

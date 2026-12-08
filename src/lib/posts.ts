@@ -16,6 +16,7 @@ export const TAG_LABELS: Record<string, string> = {
   sheets: 'Google Sheets',
   excel: 'Excel',
   recipe: 'Recipes',
+  practice: 'Practice & Pricing',
   'build-log': 'Build Logs',
   'failure-modes': 'Failure Modes',
 };

@@ -1,0 +1,150 @@
+---
+title: 'Unpivot a crosstab P&L into a flat table'
+description: 'Months across the columns is how humans read a P&L and how no tool wants to receive it. Seven lines of M turn it into the three columns every pivot table, chart and model can use.'
+date: 2026-12-14
+tags: ['power-query', 'recipe', 'excel']
+stack: ['Power Query', 'Excel']
+---
+
+Human-readable financial statements are wide. Months run across the top, ledgers run down the side, and
+the intersection holds the number.
+
+That is a fine way to *present* a P&L. It is a terrible way to *store* one:
+
+- You cannot pivot it — the thing you want to group by is in the column headers
+- You cannot chart it over time — there is no date column
+- You cannot add a month without editing every formula to the right
+- You cannot compare two years without a different layout
+
+The fix is one operation, and Power Query calls it **unpivot**. Seven lines.
+
+## Before and after
+
+**What arrives:**
+
+| Ledger | Apr-26 | May-26 | Jun-26 | Total |
+| --- | --- | --- | --- | --- |
+| Sales | 1250000 | 1380000 | 1490000 | 4120000 |
+| Purchases | 810000 | 890000 | 940000 | 2640000 |
+| Salaries | 220000 | 220000 | 235000 | 675000 |
+
+**What you want:**
+
+| PeriodStart | Ledger | Amount |
+| --- | --- | --- |
+| 2026-04-01 | Sales | 1250000 |
+| 2026-04-01 | Purchases | 810000 |
+| 2026-04-01 | Salaries | 220000 |
+| 2026-05-01 | Sales | 1380000 |
+
+One row per ledger per month. Three columns. Every tool understands this shape.
+
+## The query
+
+```m
+let
+    Source = Excel.CurrentWorkbook(){[Name="PnL"]}[Content],
+
+    // 1. Drop the Total column BEFORE unpivoting.
+    //    Otherwise "Total" becomes a month, and every sum doubles.
+    NoTotal = Table.RemoveColumns(Source, {"Total"}),
+
+    // 2. Ledgers down, months across -> flip it.
+    Unpivoted = Table.UnpivotOtherColumns(NoTotal, {"Ledger"}, "Month", "Amount"),
+
+    // 3. Subtotal rows survive unpivoting. Remove them here, not in Excel.
+    NoSubtotals = Table.SelectRows(Unpivoted, each
+        not List.Contains(
+            {"Total", "Grand Total", "Net Profit", "Gross Profit"},
+            Text.Trim([Ledger] ?? "")
+        )),
+
+    // 4. "Apr-26" is text. Make it the first day of that month.
+    WithDate = Table.AddColumn(NoSubtotals, "PeriodStart", each
+        Date.FromText("01-" & [Month], [Format = "dd-MMM-yy"]), type date),
+
+    // 5. A blank month is zero, not null — otherwise SUM ignores it silently.
+    Amounts = Table.TransformColumns(WithDate, {
+        {"Amount", each if _ = null then 0 else _, type number}
+    }),
+
+    Result = Table.SelectColumns(Amounts, {"PeriodStart", "Ledger", "Amount"})
+in
+    Result
+```
+
+## The four things that break this
+
+Unpivot is a one-click button in the UI. These are the parts that make it survive production.
+
+**1. The total column.** `Table.UnpivotOtherColumns` keeps everything that is not a stated column. Leave
+`Total` in place and you get a row called `Total` for every ledger, and your monthly figures double the
+moment anyone sums the column. Remove it first — or, if you want to keep it as a check, keep it in a
+separate query and reconcile.
+
+**2. Subtotal rows.** A Tally or Excel P&L usually has `Total`, `Gross Profit`, `Net Profit` as rows. After
+unpivoting they are indistinguishable from accounts. Filter them out explicitly, and keep the list of
+subtotal names in one place so the next person can find it.
+
+**3. The month header is text.** `Apr-26` will not sort, will not filter by date, and will not drive a
+date table. `Date.FromText("01-Apr-26", [Format="dd-MMM-yy"])` converts it to a real date. Note the
+`01-` prefix: a month alone has no day, so you pick one and state it.
+
+**4. Nulls versus zeros.** A month with no activity may come through as `null`. If you leave it, `SUM`
+ignores it — fine for totals, wrong for anything that counts periods, averages, or checks completeness.
+Deciding explicitly is the whole job here.
+
+## Then rebuild the view, don't keep both
+
+Once you have the flat table, the wide version is a **pivot**, not a source file:
+
+- In Excel: a PivotTable on `PeriodStart` (columns) × `Ledger` (rows) × `Amount` (values)
+- In Power BI: a matrix visual, with a date table so the month headers sort correctly
+- In the model: the flat table plus a date table, which is the entire star-schema conversation
+
+Keeping a hand-maintained crosstab alongside the flat table is how the two start disagreeing.
+
+## The reverse direction
+
+Sometimes you need the wide layout — a board pack sheet, a specific template. `Table.Pivot` does it:
+
+```m
+    Pivoted = Table.Pivot(
+        Amounts,
+        List.Distinct(Amounts[Ledger]),
+        "Ledger",
+        "Amount",
+        List.Sum
+    )
+```
+
+The fourth argument is the aggregation, and it is not optional in practice — if two rows share a
+`PeriodStart` and `Ledger`, `Table.Pivot` errors rather than guessing. That error is a feature: it means
+you tried to pivot data that is not unique on the key, which is a bug upstream.
+
+## The general rule
+
+> **Wide is for reading. Long is for computing.**
+
+Any table where a *value* has become a *column header* — months, products, branches, scenarios — is a
+crosstab. Unpivot it at the start of the pipeline, keep it long all the way through, and pivot at the very
+last step if a human needs to look at it.
+
+The same move handles:
+
+- a sales report with one column per product
+- a headcount sheet with one column per department
+- a trial balance with one column per branch
+- a survey export with one column per question
+
+Once you spot the pattern, half of "this data is impossible to work with" turns into a two-line fix.
+
+## One check before you ship it
+
+Compare two numbers: the sum of `Amount` in the unpivoted table, and the sum of the original grid's
+numeric body (excluding the Total column).
+
+They must match exactly. If they do not, you either left a total column in, dropped a subtotal row that
+was actually an account, or the source had hidden columns that Power Query quietly included.
+
+That single reconciliation catches every mistake in this post, and it takes one cell.

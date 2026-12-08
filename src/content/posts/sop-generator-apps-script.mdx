@@ -1,0 +1,189 @@
+---
+title: 'An SOP generator for a CA firm'
+description: 'A sheet holding the steps, a Doc holding the layout, and forty lines of Apps Script joining them. The part that matters is which one is allowed to be edited.'
+date: 2026-12-15
+tags: ['apps-script', 'build-log']
+stack: ['Google Apps Script', 'Google Docs', 'Google Sheets']
+project: 'taskflow'
+---
+
+Every CA firm has standard operating procedures. Almost none of them are written down, and the ones that
+are were written once, for a quality review, and have not been opened since.
+
+The knowledge is real — it is just stored in the heads of two partners and one senior, which means it
+leaves with them, and it cannot be followed by a new joiner without a phone call.
+
+Building an SOP library by hand has a specific failure: **the document and reality diverge within a
+month.** Someone changes a step, does not update the document, and the document becomes worse than
+nothing, because now it is confidently wrong.
+
+So the design brief was not "write the SOPs". It was "make it cheap enough that they stay current".
+
+## The shape
+
+Two sheets and one template:
+
+**`SOPs`** — one row per procedure
+
+| id | name | owner | version | last_reviewed | scope |
+| --- | --- | --- | --- | --- | --- |
+| GST-01 | GSTR-3B preparation | R. Sharma | 2 | 2026-11-30 | Monthly, all GSTINs |
+
+**`Steps`** — one row per step, linked by `sop_id`
+
+| sop_id | seq | step | role | system | control | evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| GST-01 | 1 | Download 2B from the portal | Article | GST portal | Confirm period and GSTIN before export | Portal CSV |
+
+**`Template`** — a Google Doc with placeholders: `{{ID}}`, `{{NAME}}`, `{{STEPS}}`, and so on.
+
+The work of writing an SOP then becomes filling a spreadsheet, which is a thing a CA firm will actually
+do. The document is generated.
+
+That split is the whole idea, and it is the part that decides whether the library stays alive.
+
+## The script
+
+```javascript
+const TEMPLATE_ID    = 'PASTE_TEMPLATE_DOC_ID';
+const OUT_FOLDER_ID  = 'PASTE_FOLDER_ID';
+
+function generateAllSops() {
+  const ss   = SpreadsheetApp.getActive();
+  const sops = rowsAsObjects(ss.getSheetByName('SOPs'));
+  const steps = rowsAsObjects(ss.getSheetByName('Steps'));
+  const out  = DriveApp.getFolderById(OUT_FOLDER_ID);
+
+  sops.forEach(sop => {
+    const mine = steps
+      .filter(s => String(s.sop_id) === String(sop.id))
+      .sort((a, b) => Number(a.seq) - Number(b.seq));
+
+    if (!mine.length) {
+      console.warn('No steps for ' + sop.id + ' — skipped');
+      return;
+    }
+    renderSop(sop, mine, out);
+  });
+}
+
+function rowsAsObjects(sheet) {
+  const [head, ...body] = sheet.getDataRange().getValues();
+  return body
+    .filter(r => r.join('') !== '')
+    .map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+}
+```
+
+`Object.fromEntries` is available on the V8 runtime, and it turns "row of values" into "record with named
+fields" in one line — which is what makes the rest of the code readable.
+
+## Filling the template
+
+```javascript
+function renderSop(sop, steps, out) {
+  const name = `SOP-${sop.id} ${sop.name} v${sop.version}`;
+  const copy = DriveApp.getFileById(TEMPLATE_ID).makeCopy(name, out);
+  const doc  = DocumentApp.openById(copy.getId());
+  const body = doc.getBody();
+
+  const fill = (key, value) => {
+    const safe = String(value ?? '').replace(/\$/g, '$$$$');
+    body.replaceText(`\\{\\{${key}\\}\\}`, safe);
+  };
+
+  fill('ID', sop.id);
+  fill('NAME', sop.name);
+  fill('OWNER', sop.owner);
+  fill('VERSION', sop.version);
+  fill('SCOPE', sop.scope);
+  fill('REVIEWED', Utilities.formatDate(
+    new Date(sop.last_reviewed), 'Asia/Kolkata', 'dd-MMM-yyyy'));
+
+  insertSteps(body, steps);
+  doc.saveAndClose();
+}
+```
+
+Two details in `fill` look like noise and are not:
+
+**`\\{\\{` — the braces must be escaped.** `replaceText` takes a *regular expression* as the search term.
+In RE2, `{` begins a repetition quantifier, so `{{NAME}}` is not a literal match — it either throws or
+matches nothing, and you get a document full of placeholders that "should" have been replaced.
+
+**`.replace(/\$/g, '$$$$')` — dollar signs must be escaped.** The replacement string supports `$&`, `$1`
+and similar substitutions. A value containing a rupee sign is fine, but any literal `$` in a client name or
+a formula example will be swallowed or turned into a capture group reference.
+
+## Inserting a variable number of rows
+
+`replaceText` cannot insert a list. It replaces text with text. So the steps block needs real document
+editing:
+
+```javascript
+function insertSteps(body, steps) {
+  const found = body.findText('\\{\\{STEPS\\}\\}');
+  if (!found) return;
+
+  const marker = found.getElement().getParent().asParagraph();
+  const start  = body.getChildIndex(marker);
+
+  steps.forEach((s, i) => {
+    const lines = [`${i + 1}. ${s.step}   —   ${s.role} · ${s.system}`];
+    if (s.control)  lines.push(`Control: ${s.control}`);
+    if (s.evidence) lines.push(`Evidence: ${s.evidence}`);
+    body.insertParagraph(start + i, lines.join('\n'));
+  });
+
+  marker.removeFromParent();
+}
+```
+
+Insert *before* the marker, then delete the marker. Inserting after would require re-computing indices on
+every iteration, which is where this kind of code usually goes wrong.
+
+## What broke
+
+**Formatting was lost.** `insertParagraph` gives you a paragraph with the document's default style, not
+the style of the placeholder. The first generated SOP had twelve steps in body text, at the wrong size,
+with no spacing. The fix is to read the marker's attributes and copy them onto each inserted paragraph
+before removing the marker.
+
+**Two sources of truth.** This was the real one. Someone generated the SOP, then edited the *document*
+because it was quicker, and the sheet still said something else. Next month's regeneration overwrote the
+edit, and a step disappeared.
+
+The rule that fixed it:
+
+> **The sheet is the source. The document is a rendering. If it is not in the sheet, it does not exist.**
+
+Practically: generated documents are treated as read-only output, and the sheet is linked in the document
+footer so anyone wanting a change knows where to go. Regenerating is then safe, because there is nothing
+to lose.
+
+**Version drift.** Overwriting a document called `SOP-GST-01` each time loses history. Putting `v3` in the
+filename keeps it, cheaply, and makes the audit question ("which version were they following in June?")
+answerable.
+
+## What the firm actually got
+
+Not a library of documents — they could have got that from a Word template.
+
+What they got was a **reason for the document to stay true**: changing a step in a spreadsheet and
+clicking one button is faster than editing a document, so the path of least resistance now leads to the
+SOP being current.
+
+That is the test I would apply to any internal-knowledge system. Not "is it written down", but "when
+something changes, is updating it the easiest thing to do". If the answer is no, the documents will rot,
+and the quality review will find last year's process described confidently in this year's file.
+
+## Where it goes next
+
+Two extensions that follow naturally from the same schema:
+
+- **A step-level checklist per engagement**, generated as a sheet from the same `Steps` data, so the SOP
+  and the working paper cannot disagree
+- **A `last_reviewed` alert** — anything older than twelve months appears in a monthly digest, which is
+  the same pattern as the [compliance digest](/blog/post-compliance-tracker/)
+
+The schema is the asset. The generator is forty lines that you will rewrite once and then leave alone.

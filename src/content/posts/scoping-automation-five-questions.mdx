@@ -1,0 +1,147 @@
+---
+title: 'The five questions before you quote an automation'
+description: 'Most automation projects are mispriced in the first call — not because the estimate is wrong, but because nobody asked where the data actually lives.'
+date: 2026-12-13
+tags: ['practice']
+stack: ['Scoping', 'Consulting']
+---
+
+The worst automation projects I have seen were not badly built. They were **correctly built for a
+question nobody asked**.
+
+The estimate said two weeks. It took seven. Not because the work was hard, but because the data lived
+behind a portal login on one partner's laptop, and that fact surfaced in week three.
+
+Five questions close most of that gap. Ask them before you say a number.
+
+## 1. What does "done" look like?
+
+Not "automate the reconciliation" — that is a category, not an artefact.
+
+Ask for the output. A file? A sheet? An email at 7 a.m.? A field updated in Tally? A number on a
+dashboard?
+
+This question does three things at once:
+
+- It fixes the **scope** — one artefact is a project, three is a programme
+- It exposes the **acceptance test** — can you show a correct output next to the manual one?
+- It reveals **who consumes it**, which determines the whole architecture
+
+The answer you want sounds like: *"A sheet with one row per invoice, matched or unmatched, that I review
+on the 5th."*
+
+The answer that should worry you: *"Just make it automatic."*
+
+## 2. How often, and how many rows — and is it growing?
+
+Two numbers, one direction.
+
+| Frequency | Rows | What it implies |
+| --- | --- | --- |
+| Monthly | 2,000 | A workbook. Power Query. Two days |
+| Monthly | 200,000 | Still a workbook, but performance is now a design constraint |
+| Daily | 5,000 | Scheduling, logging, failure alerts — infrastructure, not a script |
+| On demand, unknown volume | any | Must degrade gracefully; needs a "this is too big" path |
+
+The growth question is the one people skip. A process handling 8,000 rows today that adds 2,000 a month
+will be a different project in a year. If you quote only for today, you have quoted for a rebuild.
+
+## 3. Where does the data live, and who can reach it?
+
+This is the question that decides the architecture, the price, and sometimes whether the project is
+possible at all.
+
+| Where it lives | What it costs you |
+| --- | --- |
+| A folder of Excel files | Nothing. Simplest case |
+| Google Drive / Sheets | Nothing. APIs are clean |
+| Tally on an office PC | **A collector process.** The cloud cannot reach it |
+| A bank portal behind a login | RPA or a manual download step. Fragile |
+| A GST/TDS portal with a captcha | Human in the loop. Not fully automatable |
+| Someone's mailbox | Delegated access, scope approval, and a conversation |
+| A vendor's API with no documentation | Discovery work, possibly weeks |
+
+Every row below "Google Drive" adds either a component, a failure mode, or a hard limit. This is where
+two-week estimates become seven-week projects, and it is entirely predictable — if you ask.
+
+Follow up with the question that saves the most embarrassment: **"Can I get a copy of the worst file
+today?"** Not a sample. The worst one. Most estimates die there, and it is much better that they die in
+the first call.
+
+## 4. Who runs it, and who fixes it?
+
+There are only three honest answers, and each implies a different deliverable.
+
+**"I run it, monthly, from this desk."**
+Then it must be a thing they can run without you: a workbook with a refresh button, or a scheduled job
+that emails a result. Not a Python script with a virtual environment.
+
+**"My assistant runs it."**
+Then it must survive a person who will not read instructions twice. Fewer buttons, more defaults, and a
+single obvious "start here".
+
+**"Nobody — it should just happen."**
+Then you are building infrastructure, and the deliverable includes alerting. A job that fails silently is
+worse than no job, because the manual process at least got done.
+
+The follow-up matters just as much: *"If it stops working and I am unavailable, what will you do?"* If
+the answer is "call you", you are selling a retainer, not a project. Price accordingly — or design the
+handover properly.
+
+## 5. What happens when it is wrong?
+
+Every automation is wrong sometimes. The question is what the wrongness costs.
+
+| Cost of a wrong answer | Design implication |
+| --- | --- |
+| An annoyance, easily spotted | Log and continue |
+| A wrong report someone forwards | Human approval before output |
+| A wrong number in a filing | Deterministic core, AI at the edges, audit trail |
+| Money moved, or a return submitted | None of this is automated. It drafts; a human signs |
+
+That last row is not a limitation to apologise for. It is the reason a CA firm will trust the rest of the
+system.
+
+Asking this question also produces the **exception report** — the list of rows the automation refused to
+decide. In practice that list is the part clients value most, and it is free to build if you design for it
+from the start.
+
+## How the answers move the quote
+
+Nothing here is about hourly rates. It is about which answers add components:
+
+| Answer | Adds |
+| --- | --- |
+| Output is one sheet | — |
+| Output is three sheets plus an email | Delivery layer |
+| Daily cadence | Scheduler, logging, alerting |
+| Data behind a portal | RPA, and a maintenance burden |
+| Multiple entities / formats | Config layer, and testing per format |
+| Wrong answers are expensive | Approval gate, audit trail, reconciliation check |
+| Someone else runs it | Documentation, guardrails, handover session |
+
+A quote is a list of these decisions, not a duration. If you cannot name which of the seven are in scope,
+you are guessing.
+
+## The structure that works
+
+For a fixed fee:
+
+> "Weekly reconciliation of the purchase register against GSTR-2B, producing one workbook with matched,
+> unmatched and exception tabs. Runs on the office machine at 8 a.m. Monday. Excludes anything requiring
+> portal login — that stays manual for now."
+
+For the retainer:
+
+> "Change requests, new supplier formats, and the quarterly check that the rules still match reality."
+
+Note what the fixed scope does: it names the exclusions in writing. "Excludes portal login" on day one is
+a sentence that prevents an argument on day forty.
+
+## The pattern
+
+Four of the five questions exist to find the thing that will make the project take three times longer.
+The fifth exists to make sure you are building the right thing.
+
+Ask them in the first call, write the answers down, and read them back. It takes fifteen minutes and it is
+the difference between a project and an education.
