@@ -1,0 +1,127 @@
+---
+title: 'Gmail automation and invoice extraction inside Workspace'
+description: 'Routing client mail into Drive folders by sender, then pulling invoice number, vendor, amount and line items out of PDFs — without adding a subscription.'
+date: 2026-10-15
+tags: ['apps-script', 'recipe', 'sheets']
+stack: ['Google Apps Script', 'Gmail', 'Google Drive', 'PDF parsing']
+---
+
+Two automations that come up in almost every CA firm engagement, and they are worth separating
+because they fail in completely different ways.
+
+## 1. Mail routing by sender
+
+The requirement: anything from a client lands in that client's Drive folder, labelled, with the
+attachments filed. No manual dragging.
+
+```javascript
+const RULES = [
+  // [matchString, labelName, folderId]
+  ['@clientA.com', 'Clients/ClientA', 'FOLDER_ID_A'],
+  ['@clientb.in', 'Clients/ClientB', 'FOLDER_ID_B'],
+];
+
+function routeClientMail() {
+  const threads = GmailApp.search('is:unread has:attachment newer_than:2d', 0, 50);
+
+  threads.forEach(thread => {
+    const messages = thread.getMessages();
+    messages.forEach(message => {
+      const from = message.getFrom().toLowerCase();
+      const rule = RULES.find(r => from.includes(r[0]));
+      if (!rule) return;
+
+      const folder = DriveApp.getFolderById(rule[2]);
+      message.getAttachments().forEach(file => {
+        folder.createFile(file.copyBlob());
+      });
+
+      thread.addLabel(GmailApp.getUserLabelByName(rule[1]) ||
+                       GmailApp.createLabel(rule[1]));
+      thread.markRead();
+    });
+  });
+}
+```
+
+Install it as a **time-driven trigger every 15 minutes**, not as a Gmail add-on. Add-ons die the
+moment someone changes a setting.
+
+### The two failure modes
+
+**Duplicates.** `routeClientMail` above is not idempotent. If it times out halfway and retries, files
+duplicate. Fix: keep a `PropertiesService` set of processed message IDs, or check for an existing file
+hash in the folder before copying.
+
+**Attachment size.** `copyBlob()` on a 40 MB scan will eat your daily Drive write quota faster than you
+expect. Check `file.getSize()` and route oversized files to a "manual" folder with a note, rather than
+retrying.
+
+## 2. Invoice extraction
+
+This is the part where people expect magic and get disappointment. Set expectations properly:
+
+> A PDF with a text layer can be parsed exactly. A photographed invoice needs OCR and human review.
+> Both are automatable; only one is trustworthy without a check.
+
+### Step 1 — is there a text layer?
+
+```javascript
+function hasTextLayer(blob) {
+  // Drive's OCR conversion returns an empty document for image-only PDFs
+  const resource = {
+    title: blob.getName() + '_ocr',
+    mimeType: 'application/vnd.google-apps.document',
+  };
+  const doc = Drive.Files.create(resource, blob, { ocr: true, ocrLanguage: 'en' });
+  const text = DocumentApp.openById(doc.id).getBody().getText();
+  DriveApp.getFileById(doc.id).setTrashed(true);
+  return text.trim().length > 40;
+}
+```
+
+Requires the **Drive advanced service** enabled and `drive` scope authorised — a step people forget,
+then spend an hour debugging.
+
+### Step 2 — parse with anchors, not with a model
+
+Indian invoices are remarkably consistent in structure even when they look different. Anchor on the
+labels:
+
+```javascript
+function extractInvoice(text) {
+  const grab = (re) => (text.match(re) || [])[1]?.trim() ?? null;
+
+  return {
+    invoiceNo: grab(/Invoice\s*(?:No|Number|#)\s*[:\-]?\s*([A-Z0-9\/\-]{3,20})/i),
+    invoiceDate: grab(/Invoice\s*Date\s*[:\-]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/i),
+    gstin: grab(/\b(\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1})\b/),
+    total: grab(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Payable)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([\d,]+\.?\d{0,2})/i),
+  };
+}
+```
+
+Anchored regex is unfashionable and it beats a general model on structured invoices, because it is
+deterministic, free, instant, and — critically — **explainable when it is wrong**.
+
+Route anything that fails two or more anchors to a review sheet. Do not let a partially parsed invoice
+into the ledger.
+
+### Step 3 — write with provenance
+
+The output table carries more than the values:
+
+| Invoice No | Date | Vendor | Total | Source file | Method | Confidence | Reviewed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| INV-2291 | 04/11/2026 | ABC Pvt Ltd | 1,18,000 | `abc_nov.pdf` | text | high | — |
+| — | 07/11/2026 | Sharma Traders | 42,500 | `scan_07.jpg` | OCR | low | needed |
+
+`Method` and `Confidence` are not decoration. They are what makes the sheet auditable six months
+later, when someone asks where a number came from.
+
+## Lessons
+
+- **Separate routing from extraction.** They have different failure modes and different owners.
+- **Idempotency before features.** Every Gmail/Drive job will run twice eventually.
+- **Anchors over models for structured documents.** Use the model for the messy 20%.
+- **Provenance is the product.** File, method, confidence, reviewer — without these, nobody signs off.

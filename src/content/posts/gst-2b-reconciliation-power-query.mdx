@@ -1,0 +1,209 @@
+---
+title: 'GSTR-2B vs purchase register: reconciliation in Power Query'
+description: 'Normalise the keys, do the exact match, then rescue the residue with a bounded fuzzy pass — and bucket the result so the client sees phone calls, not percentages.'
+date: 2026-12-04
+tags: ['gst', 'power-query', 'recipe', 'excel']
+stack: ['Power Query', 'Excel']
+featured: true
+---
+
+Every GST reconciliation fails for the same reason: **the two sides do not agree on what an invoice is
+called.**
+
+The supplier calls it `INV/2026-27/0142`. Your books call it `INV/26-27/142`. The GSTIN has a space in
+it because someone copied it out of an email. The invoice date is `04-11-2026` on one side and
+`11/04/2026` on the other, and you would rather not think about what that does to a join.
+
+So the work is not the join. The work is **deciding what the key is**, and then dealing with the
+residue honestly.
+
+## The pipeline
+
+1. **Land both files raw.** Never edit the portal download.
+2. **Build a normalised key** on both sides.
+3. **Exact join** on that key.
+4. **Bucket** the unmatched into the categories that generate actions.
+5. **Second pass** on the residue — bounded, with a safety rule.
+
+Give the workbook a `Config` sheet for the two tolerances (amount, days) so they are visible and
+adjustable, rather than buried in the query.
+
+## Step 1: a key that survives real data
+
+```m
+let
+    BooksRaw = Excel.CurrentWorkbook(){[Name="PurchaseRegister"]}[Content],
+    TwoBRaw  = Excel.CurrentWorkbook(){[Name="GSTR2B"]}[Content],
+
+    Books = Table.TransformColumnTypes(BooksRaw, {
+        {"GSTIN", type text}, {"Invoice No", type text}, {"Invoice Date", type date},
+        {"Taxable Value", type number}, {"IGST", type number},
+        {"CGST", type number}, {"SGST", type number}
+    }),
+    TwoB = Table.TransformColumnTypes(TwoBRaw, {
+        {"gstin", type text}, {"invoice_number", type text}, {"invoice_date", type date},
+        {"taxable_value", type number}, {"igst", type number},
+        {"cgst", type number}, {"sgst", type number}
+    }),
+
+    // ---- key builders -------------------------------------------
+    GstinKey = (v as nullable text) as nullable text =>
+        let
+            s = if v = null then null
+                else Text.Upper(Text.Select(v, {"A".."Z", "0".."9"}))
+        in
+            if s = null or Text.Length(s) < 15 then null
+            else Text.Start(s, 15),
+
+    InvoiceKey = (v as nullable text) as nullable text =>
+        let
+            s = if v = null then null
+                else Text.Upper(Text.Select(v, {"A".."Z", "0".."9"})),
+            stripped = if s = null then null else Text.TrimStart(s, {"0"})
+        in
+            if stripped = null or stripped = "" then null else stripped,
+
+    // ---- apply ---------------------------------------------------
+    BooksKeyed = Table.AddColumn(Books, "Key", each
+        let g = GstinKey([GSTIN]), i = InvoiceKey([Invoice No])
+        in if g = null or i = null then null else g & "|" & i, type text),
+
+    TwoBKeyed = Table.AddColumn(TwoB, "Key", each
+        let g = GstinKey([gstin]), i = InvoiceKey([invoice_number])
+        in if g = null or i = null then null else g & "|" & i, type text)
+in
+    TwoBKeyed
+```
+
+Four decisions inside twelve lines, each of which causes a real class of mismatch:
+
+| Decision | Why |
+| --- | --- |
+| `Text.Select` to alphanumerics | Kills spaces, slashes, dashes and stray characters from PDF extraction |
+| `Text.Upper` | Portal data mixes cases |
+| `Text.TrimStart(..., {"0"})` | `00142` and `142` are the same invoice |
+| `Text.Start(..., 15)` | Truncates junk appended after a valid GSTIN |
+| `null` when either part fails | Never join on a partial key — it produces false matches |
+
+That last row matters. A row with an unparseable invoice number should be **excluded from the join and
+counted separately**, not thrown into a bucket called "mismatch".
+
+## Step 2: the exact join, and the bucketing
+
+```m
+    BooksOk = Table.SelectRows(BooksKeyed, each [Key] <> null),
+    TwoBOk  = Table.SelectRows(TwoBKeyed, each [Key] <> null),
+
+    Joined = Table.NestedJoin(BooksOk, {"Key"}, TwoBOk, {"Key"}, "b", JoinKind.FullOuter),
+    Expanded = Table.ExpandTableColumn(Joined, "b",
+        {"taxable_value", "igst", "cgst", "sgst"},
+        {"b_taxable", "b_igst", "b_cgst", "b_sgst"}),
+
+    BooksTax = Table.AddColumn(Expanded, "books_tax", each
+        if [IGST] = null and [CGST] = null and [SGST] = null then null
+        else List.Sum({[IGST] ?? 0, [CGST] ?? 0, [SGST] ?? 0}), type number),
+
+    TwoBTax = Table.AddColumn(BooksTax, "twob_tax", each
+        if [b_igst] = null and [b_cgst] = null and [b_sgst] = null then null
+        else List.Sum({[b_igst] ?? 0, [b_cgst] ?? 0, [b_sgst] ?? 0}), type number),
+
+    Compared = Table.AddColumn(TwoBTax, "tax_diff", each
+        (if [books_tax] = null then 0 else [books_tax]) -
+        (if [twob_tax]  = null then 0 else [twob_tax]), type number),
+
+    Status = Table.AddColumn(Compared, "Status", each
+        if [Key] = null            then "Key not readable"
+        else if [books_tax] = null then "Only in 2B"
+        else if [twob_tax]  = null then "Only in books"
+        else if Number.Abs([tax_diff]) <= 1   then "Matched"
+        else if Number.Abs([tax_diff]) <= 100 then "Small difference (<= 100)"
+        else "Amount mismatch", type text)
+```
+
+`JoinKind.FullOuter` is non-negotiable. A left join tells you what is missing from 2B and hides
+everything missing from your books — which is the half that carries ITC risk.
+
+Note the `null` checks instead of `?? 0` on the totals. If you default a missing side to zero, "only in
+books" becomes indistinguishable from "matched at zero", and the bucket logic silently collapses.
+
+## Step 3: the residue, and why it must be bounded
+
+After the exact pass you will have three quarters of the ledger matched and a residue of rows that are
+obviously the same transaction with a different invoice number.
+
+The tempting move is `Table.FuzzyNestedJoin`. It works, it is in the product, and it will also quietly
+match `INV-142` to `INV-421` because the similarity score says so. In a tax reconciliation, a false
+match is worse than no match.
+
+My rule: **fuzzy matching may only ever match when there is exactly one candidate, and the candidate
+agrees on GSTIN, amount within tolerance, and date within a window.**
+
+```m
+    // Config-driven tolerances
+    AmtTol  = Number.From(Config{0}[Value]),   // e.g. 2
+    DayTol  = Number.From(Config{1}[Value]),   // e.g. 7
+
+    OnlyBooks = Table.SelectRows(Status, each [Status] = "Only in books"),
+    Only2B    = Table.SelectRows(Status, each [Status] = "Only in 2B"),
+
+    Rescued = Table.AddColumn(OnlyBooks, "SuggestedMatch", each
+        let
+            candidates = Table.SelectRows(Only2B, (r) =>
+                r[GSTIN] = [GSTIN]
+                and Number.Abs(Duration.Days(r[invoice_date] - [Invoice Date])) <= DayTol
+                and Number.Abs(r[twob_tax] - [books_tax]) <= AmtTol)
+        in
+            if Table.RowCount(candidates) = 1
+            then candidates{0}[invoice_number]
+            else null, type text)
+```
+
+The output of this step is **not** an auto-match. It is a suggestion column that a human accepts. That
+distinction is the difference between a tool a CA will use and one they will not.
+
+If you do want the built-in fuzzy join, keep `Threshold` high (0.90+) and, again, only accept
+single-candidate matches:
+
+```m
+    Fuzzy = Table.FuzzyNestedJoin(OnlyBooks, {"Invoice No"}, Only2B, {"invoice_number"},
+        "fz", JoinKind.LeftOuter,
+        [IgnoreCase = true, IgnoreSpace = true, Threshold = 0.90])
+```
+
+It cannot fold, and it is slow on large tables. Run it on the residue only — a few hundred rows — not on
+the full register.
+
+## The output that gets used
+
+The final pivot is per status, in rupees of tax:
+
+| Status | Rows | Tax impact |
+| --- | --- | --- |
+| Matched | 1,842 | — |
+| Small difference (≤ 100) | 61 | 2,140 |
+| Amount mismatch | 24 | 87,600 |
+| Only in 2B | 19 | 1,24,300 |
+| Only in books | 33 | 2,08,900 |
+| Key not readable | 7 | — |
+
+"Matched 94.6%" is a number nobody acts on. "Nineteen invoices in 2B that are not in your books,
+₹1.24 lakh of ITC at risk" is a phone call.
+
+Sort by tax impact descending. The top ten rows are the entire engagement.
+
+## The controls that catch silent failure
+
+1. **Row count conservation.** `Rows in books + rows in 2B - matched = total joined`. If it does not
+   balance, a join dropped rows.
+2. **Tax conservation.** Sum of `books_tax` across all statuses must equal the purchase register total.
+3. **Zero unreadable keys is suspicious.** If `Key not readable` is zero on real data, your
+   normalisation is probably too aggressive and matching on a partial key.
+4. **The portal file changes shape.** Column names in the 2B download have changed before. If the
+   rename step fails, the whole query fails — which is the correct behaviour, but only if you notice.
+
+## Beyond Excel
+
+This pipeline is the same one inside the offline GST suite, where the difference is scale (many
+entities, many months) and the need to keep client data on the client's machine. In Power Query you get
+one entity per workbook and a friendly UI. Past a few hundred thousand lines, move the same logic to
+Python — the *key definition* is the asset, and it ports directly.

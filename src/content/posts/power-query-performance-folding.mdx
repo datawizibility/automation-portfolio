@@ -1,0 +1,170 @@
+---
+title: 'Why your Power Query refresh takes four minutes'
+description: 'Folding, Table.Buffer, and the row-by-row patterns that turn a 20-second refresh into a coffee break. What actually causes a slow workbook, with before-and-after M.'
+date: 2026-12-08
+tags: ['power-query', 'excel', 'failure-modes']
+stack: ['Power Query', 'Excel']
+featured: true
+---
+
+A workbook that takes four minutes to open, 900 MB of RAM, and a refresh that fails on the office
+laptop but works on yours. Nobody changed anything — the data just grew.
+
+Power Query performance is not mysterious, but almost all advice about it is written for SQL sources.
+If your source is a folder of Excel files, half of it does not apply. Here is the honest split.
+
+## First: does folding even apply to you?
+
+**Query folding** means Power Query hands the work back to the source as a single query instead of
+pulling every row and filtering in memory.
+
+| Source | Folds? |
+| --- | --- |
+| SQL Server, PostgreSQL, Azure SQL | Yes |
+| SharePoint lists, OData, Dataverse | Yes |
+| Fabric / Power BI dataflows | Yes |
+| **Excel workbook, CSV, folder of files, PDF, web page** | **No** |
+
+So if your source is `Excel.CurrentWorkbook()` or `Folder.Files`, folding is irrelevant and the
+folding advice you read online is noise. What matters there is something else: **how many times the
+query gets evaluated, and how much work happens per row.**
+
+The test is one right-click: select a step in Applied Steps and look for **View Native Query**. If it
+is greyed out on a SQL source, that step broke folding. If it does not exist at all, your source never
+folded.
+
+## The three things that actually cost you time
+
+### 1. Row-by-row anything
+
+This is the single biggest cause, and it is nearly invisible in the editor because the preview only
+shows 1,000 rows.
+
+```m
+// Slow: recomputes a sum over the whole table for every row — O(n²)
+AddColumn(Source, "RunningTotal", each
+    List.Sum(List.FirstN(Source[Amount], [Index] + 1)))
+```
+
+On 1,000 preview rows this feels instant. On 400,000 rows it does not finish.
+
+The O(n) replacement is a single pass with `List.Accumulate`:
+
+```m
+let
+    Amounts = Source[Amount],
+    Running = List.Skip(
+        List.Accumulate(
+            Amounts,
+            {0},
+            (state, current) => state & {List.Last(state) + current}
+        )
+    ),
+    Result = Table.FromColumns(
+        Table.ToColumns(Source) & {Running},
+        Table.ColumnNames(Source) & {"RunningTotal"}
+    )
+in
+    Result
+```
+
+Same result, one pass, and it holds up at any size that fits in memory at all.
+
+The same trap hides in innocent-looking steps. `Text.Select`, `Text.BetweenDelimiters`, `Json.Document`
+and any custom function called with `each` run **per row**. A few thousand rows, fine. A few hundred
+thousand, and you are measuring seconds per column.
+
+### 2. The same query evaluated more than once
+
+Power Query does not cache steps across references by default. If `BaseData` is referenced by three
+queries, and each of those is loaded to a sheet, `BaseData` may be computed three times.
+
+`Table.Buffer` fixes that:
+
+```m
+Buffered = Table.Buffer(BaseData)
+```
+
+But it is a trade, not a free win:
+
+- It **copies the whole table into memory**. On a large table this is how you get an out-of-memory
+  refresh.
+- On a **folding** source it **kills folding** — everything downstream now happens locally.
+- It is not a cache across refreshes. It lives for the duration of the query evaluation.
+
+Use it when a modest table is referenced repeatedly inside one query. Do not sprinkle it on top of
+every step.
+
+### 3. Joining a table to itself
+
+Reconciling opening balances, finding previous-row values, matching a row to the same table's earlier
+rows — all of these are usually written as a self-join, and all of them are usually better as a
+`Table.Group`.
+
+```m
+// Before: self-join to get "previous balance per account"
+Joined = Table.NestedJoin(Source, {"Account", "Date"}, Source, {"Account", "Date"}, "Prev", JoinKind.Inner)
+
+// After: sort once, group once
+Grouped = Table.Group(
+    Table.Sort(Source, {{"Account", Order.Ascending}, {"Date", Order.Ascending}}),
+    {"Account"},
+    {{"Rows", each _, type table}}
+)
+```
+
+Then compute inside the group with `List.Accumulate` or by adding an index within the group. One pass
+over the data instead of a hash join against itself.
+
+## Rules that survive contact with real workbooks
+
+**1. Drop columns before you do anything expensive.** `Table.SelectColumns` at the top, not the bottom.
+Every step downstream carries every column it was given.
+
+**2. Filter early.** Same reason. A date filter in step 2 is not the same as a date filter in step 20.
+
+**3. Prefer typed columns over `any`.** `Table.TransformColumnTypes` up front means comparisons are
+native instead of coercing text on every evaluation.
+
+**4. Never `Table.AddColumn` with a lookup into another table per row.** If you catch yourself writing
+`Table.SelectRows(Other, each [Key] = _[Key])` inside a column, you wanted a merge.
+
+**5. Turn off background refresh for heavy queries, or accept the RAM bill.** Excel refreshing eight
+queries concurrently to keep the UI responsive will happily consume several GB.
+
+**6. Load to the data model, not to a sheet, for anything over ~100k rows.** A sheet is a grid of
+cells; the data model is a column store. This one change often halves both file size and refresh time.
+
+## When to stop optimising
+
+There is a point where the answer is not a better `M` query.
+
+| Situation | Better tool |
+| --- | --- |
+| Source is a 300 MB CSV, no folding possible | DuckDB or Python, output a parquet the workbook reads |
+| Row-level parsing of thousands of PDFs | Python, write results to a sheet/DB |
+| 5 million rows with a 12-table join | Fabric dataflow, Power BI, or a real database |
+| Workbook above ~500 MB and growing monthly | Move the storage layer out; keep Excel for the report |
+
+The rule of thumb I use: **if the transform is genuinely row-wise and the row count is over a few
+hundred thousand, Power Query is the wrong layer.** It is a fantastic ETL tool for tens of thousands
+of rows. It is not a data warehouse, and it will not become one no matter how the query is written.
+
+## Diagnosing it properly
+
+Before rewriting anything, find the slow step:
+
+1. **Query Diagnostics** (Tools → Start Diagnostics) gives you per-step timings. It is verbose, and it
+   is the only reliable way to know which step costs what.
+2. Check **column count** at each step. If a step has 60 columns and the next step uses 4, reorder.
+3. Look for `Table.Buffer` in the middle of a query — it is the most common accidental performance bug
+   after row-wise operations.
+4. Test on the **full** dataset. The preview is 1,000 rows and it lies to you.
+
+## The short version
+
+- Folding matters for databases. It does not apply to Excel/CSV sources — stop looking for it there.
+- Kill row-by-row work with `List.Accumulate`, not with `Table.Buffer`.
+- Buffer small reused tables. Do not buffer the big one.
+- Group instead of join-to-self.
+- Past a few hundred thousand rows, change the tool, not the query.

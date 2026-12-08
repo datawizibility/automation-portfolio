@@ -1,0 +1,185 @@
+---
+import Base from '../layouts/Base.astro';
+import PostRow from '../components/PostRow.astro';
+import { getPublishedPosts } from '../lib/posts';
+
+// TODO: confirm this address. Taken from your local git config.
+const CONTACT_EMAIL = 'datawizibility@gmail.com';
+
+const projects = [
+  {
+    name: 'Indian Compliance Tracker v17',
+    stack: 'Apps Script · Sheets · Drive',
+    blurb:
+      'Multi-location, multi-GSTIN compliance tracker with roll-forward, daily digests and Drive evidence folders.',
+    post: 'post-compliance-tracker',
+    demo: 'https://docs.google.com/spreadsheets/d/15oMJsGafKlJnB51FCAYAs0b-4JCpWyF-6JRxdeA9cHc',
+  },
+  {
+    name: 'TaskFlow — CA Office',
+    stack: 'Apps Script · Sheets',
+    blurb:
+      'Task and SLA management for CA firms: assignment, escalations, performance dashboards and daily digests.',
+    post: 'post-taskflow',
+  },
+  {
+    name: 'TallyForge',
+    stack: 'Node.js · Tally XML · Dashboard',
+    blurb:
+      'Financial command centre reading live Trial Balance, P&L, Balance Sheet and ageing straight from Tally.',
+    post: 'post-tallyforge',
+  },
+  {
+    name: 'CashForge',
+    stack: 'Node.js · Analytics',
+    blurb: 'Cash and liquidity dashboard with FIFO ageing, anomaly detection and board-ready MIS.',
+    post: 'post-tallyforge',
+  },
+  {
+    name: 'GST & Power Query Suite',
+    stack: 'Power Query · Excel · Python',
+    blurb:
+      'Production ETL for GSTR-2B reconciliation, FIFO vendor payments, bank categorisation and messy finance data.',
+    post: 'post-power-query',
+  },
+  {
+    name: 'SEBI DRHP Daily',
+    stack: 'Automation · Analysis',
+    blurb:
+      'Standing agent that watches new Draft Red Herring Prospectuses, scores them and keeps a historical database.',
+    post: 'post-sebi-agent',
+    demo: 'https://github.com/datawizibility/drhp-daily',
+  },
+  {
+    name: 'LedgerGPT',
+    stack: 'Python · LLM · Tally',
+    blurb:
+      'Zero-hallucination conversational finance and forensic audit engine for ERP and Tally Prime data.',
+    demo: 'https://github.com/datawizibility/LedgerGPT',
+  },
+  {
+    name: 'GST Standalone Suite',
+    stack: 'Python · Offline',
+    blurb:
+      'Zero-install GST reconciliation, vendor risk scoring and return extraction that runs entirely offline.',
+    demo: 'https://github.com/datawizibility/GST_Standalone_Suite',
+  },
+  {
+    name: 'Gmail & Invoice Automation',
+    stack: 'Apps Script · Gmail · Drive',
+    blurb:
+      'Routes client mail into Drive folders by sender and pulls structured fields out of invoice PDFs.',
+    post: 'post-gmail-invoice',
+  },
+  {
+    name: '13-Week Cash Flow',
+    stack: 'Excel · Financial Model',
+    blurb: 'Rolling 13-week liquidity model with scenario switching and a driver sheet clients actually update.',
+  },
+  {
+    name: 'Other Apps Script systems',
+    stack: 'Apps Script · Sheets',
+    blurb:
+      'Legal case tracker, field-force tracker, gold rate tracker, timesheets-to-billing and the manufacturing control tower.',
+    post: 'post-other-appscript',
+  },
+];
+
+const posts = await getPublishedPosts();
+const latest = posts.slice(0, 4);
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  name: 'datawizibility',
+  url: Astro.site?.href,
+  description:
+    'Production-grade automation for Indian businesses and CA firms: Google Apps Script, Power Query, Python, PowerShell and Tally.',
+};
+---
+
+<Base
+  title="Automation & Intelligence for Indian Businesses · datawizibility"
+  description="Production-grade automation for Indian businesses and CA firms — Google Apps Script, Power Query, Python, PowerShell and Tally. Build logs, recipes and failure modes from real systems."
+  suffix={false}
+  jsonLd={jsonLd}
+>
+  <section class="hero">
+    <div class="wrap">
+      <span class="eyebrow">Automation · Finance Ops · India</span>
+      <h1>Automation &amp; intelligence<br />for Indian businesses</h1>
+      <p class="lede">
+        Production-grade tools built with Google Apps Script, Python, Power Query, PowerShell and
+        Tally XML — solving real compliance, finance and operations problems. The journal below
+        documents how they are built, what broke, and what I would do differently.
+      </p>
+      <div class="hero-actions">
+        <a href="#projects" class="btn btn-primary">View projects</a>
+        <a href="/blog" class="btn btn-ghost">Read the journal</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="posts">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Latest writing <span>· build logs, recipes, failure modes</span></h2>
+        <a href="/blog" class="more">All posts →</a>
+      </div>
+      {latest.length ? (
+        <div class="post-list">
+          {latest.map((post) => <PostRow post={post} />)}
+        </div>
+      ) : (
+        <p class="empty">No posts published yet.</p>
+      )}
+    </div>
+  </section>
+
+  <section class="section" id="projects">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Projects <span>· {projects.length} systems in production</span></h2>
+      </div>
+      <div class="project-grid">
+        {projects.map((project) => (
+          <div class="project-card">
+            <span class="stack">{project.stack}</span>
+            <h3>{project.name}</h3>
+            <p>{project.blurb}</p>
+            <div class="links">
+              {project.post && <a href={`/blog/${project.post}/`}>Read the build log →</a>}
+              {project.demo && (
+                <a class="muted" href={project.demo} target="_blank" rel="noopener">Live →</a>
+              )}
+              {!project.post && !project.demo && <span class="muted">In production</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="contact">
+    <div class="wrap narrow">
+      <div class="cta">
+        <h2>Have a finance process that eats hours every week?</h2>
+        <p>
+          Most of what is on this page started as a client problem: a reconciliation nobody wanted to
+          do, a compliance calendar that kept slipping, a Tally report that had to be rebuilt by hand.
+          If one of those sounds familiar, send me the shape of it.
+        </p>
+        <div class="hero-actions" style="justify-content:flex-start">
+          {CONTACT_EMAIL ? (
+            <a class="btn btn-primary" href={`mailto:${CONTACT_EMAIL}`}>Email me</a>
+          ) : (
+            <a class="btn btn-primary" href="https://github.com/datawizibility" target="_blank" rel="noopener">
+              Reach me on GitHub
+            </a>
+          )}
+          <a class="btn btn-ghost" href="/about">How I work</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>

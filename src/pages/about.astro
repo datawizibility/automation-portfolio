@@ -1,0 +1,87 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+  title="About"
+  description="How I work: production automation for Indian businesses and CA firms, built to survive messy data and no babysitting."
+>
+  <section class="hero" style="padding-bottom:1.5rem">
+    <div class="wrap">
+      <span class="eyebrow">About</span>
+      <h1>Automation that survives Monday</h1>
+      <p class="lede">
+        I build small, boring, reliable systems for finance and compliance work. Not platforms. The
+        test is whether the thing is still running six months later without someone remembering how it
+        works.
+      </p>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:0">
+    <div class="wrap narrow prose">
+      <h2>What I actually do</h2>
+      <p>
+        Most of the work is <strong>GST and TDS compliance, Tally data extraction, cash and ageing
+        analysis, and document-heavy workflows</strong> — the parts of an Indian finance function where
+        the data is real but never clean. Bank statements with three different date formats. Purchase
+        registers with no invoice reference. Twelve GSTINs across six states.
+      </p>
+      <p>
+        The tools are whatever fits: Google Apps Script when the client lives in Workspace, Power Query
+        when the answer has to live in Excel, Python when the volume or the parsing is beyond a
+        spreadsheet, PowerShell when it is a Windows file problem, Tally XML when the ledger is the
+        source of truth.
+      </p>
+
+      <h2>How a build usually goes</h2>
+      <ol>
+        <li>
+          <strong>Look at the real file first.</strong> Not a sample, the worst one. Most estimates die
+          there.
+        </li>
+        <li>
+          <strong>Automate the smallest complete loop.</strong> One report, end to end, before adding a
+          second.
+        </li>
+        <li>
+          <strong>Make the failure loud.</strong> Silent automation is worse than manual work, because
+          nobody notices it stopped.
+        </li>
+        <li>
+          <strong>Write the install path down.</strong> If the client cannot re-deploy it, it is not
+          finished.
+        </li>
+      </ol>
+
+      <h2>What I am not</h2>
+      <p>
+        Not an agency, not a reseller, not a platform. I do not take on work where the deliverable is a
+        slide deck. If a spreadsheet plus a script solves it in a week, that is what I will recommend —
+        even though it is the smaller invoice.
+      </p>
+
+      <h2>Stack</h2>
+      <p>
+        Google Apps Script · Google Sheets · Power Query / M · Python · PowerShell · Node.js · Tally XML
+        · SQL · LLMs for document extraction and querying, with the numbers always coming from the
+        ledger, never from the model.
+      </p>
+
+      <h2>Get in touch</h2>
+      <p>
+        The fastest route is <a href="https://github.com/datawizibility" target="_blank" rel="noopener">GitHub</a>.
+        Describe the process, the volume and how often it runs — that is usually enough for me to say
+        whether it is a week or a no.
+      </p>
+      <div class="cta">
+        <h2>Start from the writing</h2>
+        <p>
+          The journal is the honest version of this page: what broke, what it cost, and the snippet
+          that fixed it.
+        </p>
+        <a class="btn btn-primary" href="/blog">Read the journal</a>
+      </div>
+    </div>
+  </section>
+</Base>

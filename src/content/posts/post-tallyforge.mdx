@@ -1,0 +1,123 @@
+---
+title: 'TallyForge and CashForge: live financial command centres'
+description: 'Pulling Trial Balance, P&L, Balance Sheet and ageing out of Tally XML into a modern dashboard — plus FIFO cash ageing and anomaly detection on top.'
+date: 2026-11-12
+tags: ['node', 'tally', 'build-log']
+stack: ['Node.js', 'Tally XML', 'Dashboard']
+project: 'tallyforge'
+featured: true
+---
+
+Tally is where the truth lives in most Indian businesses. It is also where the truth is trapped. The
+ledger is correct, the reports are correct, and getting them out in a form a promoter will read at
+9 p.m. on a Sunday is a manual exercise repeated every month.
+
+TallyForge is the layer between the two: a Node service that reads Tally over its HTTP/XML interface
+and renders a financial command centre.
+
+## The interface people forget Tally has
+
+You do not need ODBC, and you do not need to export to Excel first. Tally Prime runs an HTTP server —
+port `9000` by default — that accepts XML envelopes and returns XML.
+
+Two request types do almost all the work:
+
+| Request | Use |
+| --- | --- |
+| `Export Data` | pull a report or a TDL collection as XML |
+| `Import Data` | push vouchers or masters in |
+
+A minimal export that returns the full account list:
+
+```xml
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>List of Accounts</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>
+```
+
+For anything shaped differently from a built-in report, define a TDL collection in the same envelope
+and fetch exactly the fields you need. Fetching fewer fields is not premature optimisation — a
+Trial Balance with 8,000 ledgers, each serialised with every attribute, is megabytes of XML you then
+throw away.
+
+## What the dashboard shows
+
+The design goal was one screen a promoter can read without explanation:
+
+- **Cash position** across bank accounts, with the movement for the period
+- **Trial Balance** with drill-down to ledger movement
+- **P&L** and **Balance Sheet** as currently posted in Tally, not as re-derived
+- **Ageing** for debtors and creditors, bucketed and sortable
+- **Anomaly flags** — see below
+
+The key architectural decision: **the numbers come from Tally, and only from Tally.** The dashboard
+does not recompute a balance sheet from raw vouchers. If Tally says it, we show it, with a timestamp.
+Finance teams trust a mirror. They do not trust a second opinion.
+
+## CashForge: ageing the cash, not just the debtors
+
+Debtor ageing tells you who owes you. It does not tell you whether you can make payroll on the 7th.
+
+CashForge applies the same FIFO logic to inflows and outflows:
+
+- expected collections by bucket, weighted by the client's actual historical collection behaviour
+- committed outflows: statutory dues, EMI, rent, salaries
+- a 13-week forward view with the assumption sheet visible next to the chart
+
+The number that matters is the **first negative week**, not the closing balance. It is the only figure
+that changes behaviour.
+
+## Anomaly detection that survives an auditor
+
+The temptation is to run an isolation forest and call it intelligence. That produces flags nobody can
+explain, which get ignored, which means the feature is dead.
+
+What actually gets used is *deterministic* anomaly rules:
+
+- ledger movements with no corresponding voucher narration
+- the same amount posted twice within 24 hours
+- round-number entries above a materiality threshold
+- negative balances in accounts that cannot be negative (cash, bank)
+- GST liability movement that does not track turnover movement
+
+Every flag names the rule that fired. An auditor can disagree with the rule; they cannot disagree with
+an unexplainable score.
+
+## What broke
+
+**Port and firewall assumptions.** "It works on my machine" is usually "Tally is running locally and
+the server also is". The moment the dashboard is served from anywhere else, port 9000 is a
+localhost-only service behind a Windows firewall. This constraint drives the whole deployment shape —
+collection runs on a machine that can reach Tally, and the dashboard reads a store, not Tally directly.
+
+**XML encoding.** Rupee symbols, `&` in ledger names, and non-breaking spaces all arrive in ways that
+break naive parsers. Normalise and escape at the boundary, once.
+
+**Tally's notion of a date.** Period filters expect `YYYYMMDD` with no separators, and they are
+inclusive of the from-date in ways that surprise you at month boundaries. Test the boundary explicitly.
+
+**Companies change.** A company rename silently breaks a hard-coded company name. Never hard-code it;
+read the company list and map.
+
+## Takeaway
+
+Tally integration is not hard because of the protocol. It is hard because the operational context is
+undocumented: which machine, which port, which company is loaded, whose login is signed in. Solve the
+deployment shape first — a collector on the Tally machine, a store, and a read-only dashboard — and the
+rest becomes ordinary work.
+
+The same XML bridge is what makes LedgerGPT possible: if you can get a deterministic, timestamped
+extract of the ledger, you can let a language model *query* it without ever letting it *compute* a
+number.

@@ -1,0 +1,226 @@
+---
+title: 'FIFO ageing in Power Query, without invoice references'
+description: 'Allocating payments to the oldest open bill, per party, in pure M — the running-total pattern, the ageing buckets, and the one control total that proves it is right.'
+date: 2026-12-06
+tags: ['power-query', 'recipe', 'excel']
+stack: ['Power Query', 'Excel']
+featured: true
+---
+
+Debtor and creditor ageing is the most requested finance automation I get, and the least well served by
+out-of-the-box tools. Excel's ageing buckets assume you can match payments to invoices. In the real
+world, a payment arrives against a narration that says `RTGS/XYZ/PMT/001` and nothing else.
+
+So the report is built on an assumption. The job is to make that assumption **explicit, consistent and
+checkable** — and that is what Power Query is good at.
+
+## The model
+
+Input is two tables, and both are honest about how little they know:
+
+**Bills**
+| Vendor | BillNo | BillDate | BillAmount |
+| --- | --- | --- | --- |
+| Acme | INV-101 | 2026-08-12 | 118000 |
+| Acme | INV-118 | 2026-09-30 | 59000 |
+
+**Payments**
+| Vendor | PaymentDate | PaidAmount |
+| --- | --- | --- |
+| Acme | 2026-10-05 | 90000 |
+| Acme | 2026-11-20 | 59000 |
+
+The rule — stated on the report, not hidden in a formula:
+
+> Payments are applied to the oldest open bill first. A payment with no open bill becomes an advance.
+
+## The mechanics
+
+For each vendor, sort bills oldest first, then walk them keeping a running total of bills. A bill is
+settled to the extent that **cumulative payments exceed the bills before it**:
+
+```
+settled_i  = clamp(paid - cumulative_bills_before_i, 0, bill_amount_i)
+open_i     = bill_amount_i - settled_i
+```
+
+That is the whole algorithm. No matching, no iteration to convergence.
+
+In M, `List.Accumulate` is the tool: it carries two things through the loop — the running bill total,
+and the output rows.
+
+```m
+// ---------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------
+AsOnDate = #date(2026, 11, 30),
+
+// ---------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------
+BillsRaw = Excel.CurrentWorkbook(){[Name="Bills"]}[Content],
+Bills = Table.TransformColumnTypes(BillsRaw, {
+    {"Vendor", type text},
+    {"BillNo", type text},
+    {"BillDate", type date},
+    {"BillAmount", type number}
+}),
+
+PaymentsRaw = Excel.CurrentWorkbook(){[Name="Payments"]}[Content],
+Payments = Table.TransformColumnTypes(PaymentsRaw, {
+    {"Vendor", type text},
+    {"PaymentDate", type date},
+    {"PaidAmount", type number}
+}),
+
+// ---------------------------------------------------------------
+// Payments received up to the as-on date, per vendor
+// ---------------------------------------------------------------
+PaidToDate = Table.SelectRows(Payments, each [PaymentDate] <= AsOnDate),
+PaidByVendor = Table.Group(PaidToDate, {"Vendor"}, {
+    {"Paid", each List.Sum([PaidAmount]), type number}
+}),
+
+// ---------------------------------------------------------------
+// Bills, oldest first, grouped per vendor
+// ---------------------------------------------------------------
+BillsSorted = Table.Sort(Bills, {
+    {"Vendor", Order.Ascending},
+    {"BillDate", Order.Ascending},
+    {"BillNo", Order.Ascending}
+}),
+BillsGrouped = Table.Group(BillsSorted, {"Vendor"}, {
+    {"BillRows", each _, type table}
+}),
+
+// ---------------------------------------------------------------
+// Attach payments (left join so vendors with no payments survive)
+// ---------------------------------------------------------------
+Merged = Table.NestedJoin(BillsGrouped, {"Vendor"}, PaidByVendor, {"Vendor"}, "Pay", JoinKind.LeftOuter),
+Expanded = Table.ExpandTableColumn(Merged, "Pay", {"Paid"}),
+PaidFilled = Table.ReplaceValue(Expanded, null, 0, Replacer.ReplaceValue, {"Paid"}),
+
+// ---------------------------------------------------------------
+// Allocate, one pass per vendor
+// ---------------------------------------------------------------
+Allocated = Table.AddColumn(PaidFilled, "AgedRows", each
+    let
+        paid = [Paid],
+        bills = Table.ToRecords([BillRows]),
+        result = List.Accumulate(
+            bills,
+            [cum = 0, out = {}],
+            (state, b) =>
+                let
+                    before  = state[cum],
+                    after   = before + b[BillAmount],
+                    settled = Number.Max(0, Number.Min(paid - before, b[BillAmount])),
+                    open    = b[BillAmount] - settled
+                in
+                    [
+                        cum = after,
+                        out = state[out] & { Record.AddField(b, "OpenAmount", open) }
+                    ]
+        )[out]
+    in
+        Table.FromRecords(
+            result,
+            type table [
+                Vendor = text, BillNo = text, BillDate = date,
+                BillAmount = number, OpenAmount = number
+            ]
+        )
+),
+
+ExpandedRows = Table.ExpandTableColumn(Allocated, "AgedRows", {
+    "BillNo", "BillDate", "BillAmount", "OpenAmount"
+}),
+
+// ---------------------------------------------------------------
+// Age and bucket
+// ---------------------------------------------------------------
+WithAge = Table.AddColumn(ExpandedRows, "AgeDays", each
+    Duration.Days(AsOnDate - [BillDate]), Int64.Type),
+
+Bucketed = Table.AddColumn(WithAge, "Bucket", each
+    if [OpenAmount] <= 0 then "Settled"
+    else if [AgeDays] <= 30  then "0-30"
+    else if [AgeDays] <= 60  then "31-60"
+    else if [AgeDays] <= 90  then "61-90"
+    else if [AgeDays] <= 180 then "91-180"
+    else "180+", type text)
+```
+
+Two details worth naming:
+
+- **`Number.Max(0, ...)` is what makes it a clamp.** Without it, a payment larger than the outstanding
+  total produces negative open amounts on early bills and a nonsense ageing report.
+- **`JoinKind.LeftOuter` matters.** An inner join silently drops every vendor who has never paid you —
+  which is precisely the population you are aging.
+
+## The control total
+
+This is the part that makes the report usable in an audit, and it is one line:
+
+```m
+TotalOpen   = List.Sum(Bucketed[OpenAmount]),
+TotalBilled = List.Sum(Bills[BillAmount]),
+TotalPaid   = List.Sum(PaidToDate[PaidAmount]),
+Check       = TotalOpen - (TotalBilled - TotalPaid)
+```
+
+`Check` must be **zero**. If it is not, you have an allocation bug, and you know before the partner
+does. Put it on the report as a single cell, and conditional-format it red.
+
+Every ageing automation I have seen fail in the field failed here: nobody defined what "correct" meant,
+so a wrong report looked exactly like a right one.
+
+## Converting to buckets
+
+Pivot at the end, in the UI (Transform → Pivot Column) or in M:
+
+```m
+Summary = Table.Group(Bucketed, {"Vendor", "Bucket"}, {
+    {"Open", each List.Sum([OpenAmount]), type number}
+})
+```
+
+Then pivot `Bucket` on `Open`. `Bucket` is text, so Power Query sorts the columns alphabetically —
+`"0-30", "31-60", "180+", "61-90", "91-180"`. To control the order, add a numeric `BucketOrder` column
+and sort the pivot source by it before pivoting, or rename to `01 · 0-30`, `02 · 31-60`, and so on.
+
+## Where this assumption breaks
+
+Be the first to say it out loud:
+
+1. **Payments made before the bill date.** FIFO by bill date will settle an old bill that was actually
+   paid in advance against a newer one. If this is material, allocate by payment date instead — same
+   algorithm, walk payments and consume bills.
+2. **Partial payments with a clear reference.** If you *do* have invoice references on some rows, split
+   the data: matched rows allocate directly, unmatched rows use FIFO. Do not force everything through
+   one rule.
+3. **Credits and debit notes.** They arrive as negative bills in some systems and as separate documents
+   in others. Normalise them to a signed amount on one table before this query runs.
+4. **Multi-currency.** FIFO per party per currency. Never allocate across currencies.
+
+Each of these is a stated limitation on the report, not a hidden bug.
+
+## Why not DAX
+
+You could do this with `CALCULATE` and `FILTER` over a date table, and on a star schema it will be
+faster. But this report almost always lives in a workbook the client opens, on data the client pastes,
+with no model — and M handles that case with less ceremony.
+
+Reach for DAX when the ageing is a measure on a Power BI model. Reach for M when the ageing *is* the
+deliverable.
+
+## The reuse
+
+The same `List.Accumulate` shape does:
+
+- FIFO cash flow (see the 13-week model)
+- stock valuation by batch
+- TDS deduction tracking against cumulative thresholds
+- any "consume a pool in order" problem
+
+Once you have written it once, ageing stops being a modelling exercise and becomes a parameter.

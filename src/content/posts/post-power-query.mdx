@@ -1,0 +1,128 @@
+---
+title: 'Power Query and Python for messy Indian finance data'
+description: 'FIFO vendor ageing with no invoice references, bank categorisation across SBI and ICICI, and why a hybrid rule plus OCR approach beats either one alone.'
+date: 2026-11-05
+tags: ['power-query', 'python', 'excel', 'gst']
+stack: ['Power Query', 'Excel', 'Python', 'OCR']
+project: 'gst-power-query-suite'
+featured: true
+---
+
+Every "AI for finance" demo assumes clean data. Indian SME finance data is not clean, and it is not
+clean in specific, repeatable ways:
+
+- Vendor payments with **no invoice reference** — just a narration like `RTGS/XYZ/PMT`
+- Bank statements where **SBI and ICICI disagree about what a date looks like**
+- Purchase registers where the **GSTIN has a typo** that nobody caught for two years
+- Vendor names spelled six ways: `ABC Pvt Ltd`, `A.B.C. PVT. LTD`, `ABC PVT LTD.`
+
+Power Query is excellent at all of this once you accept that **half the work is normalisation, not
+transformation.**
+
+## The reconciliation shape
+
+For GSTR-2B against the purchase register, the pipeline is always the same four moves:
+
+1. **Land** both files raw, unchanged, in a folder. Never edit source files, ever.
+2. **Normalise** keys — trim, uppercase, strip punctuation, extract the first 15 characters that look
+   like a GSTIN.
+3. **Join** on GSTIN *and* invoice number *and* a date tolerance window.
+4. **Bucket** the residue: matched, amount mismatch, missing in 2B, missing in books, GSTIN invalid.
+
+Step 4 is what clients actually read. "98% matched" is not useful; "eleven invoices need a phone call"
+is.
+
+## Normalising a GSTIN in M
+
+The useful trick is not a clever join — it is a *stable* key. GSTINs arrive with spaces, lowercase
+letters, and stray characters from PDF extraction.
+
+```m
+let
+    Source = Excel.CurrentWorkbook(){[Name="InvoiceTable"]}[Content],
+
+    CleanGSTIN = Table.TransformColumns(Source, {
+        {"GSTIN", each
+            let
+                raw = Text.Upper(Text.From(_, "en-IN")),
+                stripped = Text.Select(raw, {"A".."Z", "0".."9"}),
+                first15 = Text.Start(stripped, 15)
+            in
+                first15, type text}
+    }),
+
+    ValidFlag = Table.AddColumn(CleanGSTIN, "GSTIN_Shape",
+        each if Text.Length([GSTIN]) = 15
+             and Text.Length(Text.Select(Text.Start([GSTIN], 2), {"0".."9"})) = 2
+             and Text.End([GSTIN], 1) <> " "
+             then "OK" else "CHECK", type text)
+in
+    ValidFlag
+```
+
+That flag alone catches a surprising share of "reconciliation failures" — they are data entry errors,
+not accounting differences.
+
+## FIFO vendor ageing with no invoice numbers
+
+This is the hardest recurring request, and the one where a pure spreadsheet solution always fails.
+
+The question: *given a running ledger of payments and bills per vendor, which bills are still open, and
+how old are they?*
+
+With invoice references, it is a straightforward join. Without them, you need an assumption, and the
+assumption has to be **stated on the report**, not buried in a formula.
+
+The rule that survives client review:
+
+> Payments are applied to the **oldest open bill first** (FIFO), using the bill date. Any payment
+> beyond the open balance becomes an advance and ages as a credit.
+
+In Power Query this means an index-based running total per vendor. In Python it is ~30 lines with
+`itertools.accumulate`. For volume above a few hundred thousand rows, Python wins; below that, M keeps
+the whole thing inside the workbook the client already opens.
+
+The important output is not the ageing bucket. It is the **exception list**: bills that were settled
+before they were raised, payments allocated to a vendor with no opening balance, and credits older
+than 180 days. Those are the entries that need a human.
+
+## Bank statement categorisation
+
+Two banks, two formats, one category column the client expects to trust.
+
+| Bank | Trap |
+| --- | --- |
+| SBI | date as `DD/MM/YYYY`, debit and credit in one column with a `DR`/`CR` suffix |
+| ICICI | separate withdrawal and deposit columns, header rows that repeat mid-file |
+
+Normalise to a single schema — `date`, `narration`, `debit`, `credit`, `balance` — before any
+categorisation runs. Categorisation on a non-normalised schema is where these projects usually die.
+
+The categoriser itself is deliberately boring: an ordered rule table, evaluated top-down, with the
+first match winning. `NEFT DR` + a vendor name beats a generic keyword. Rules live in a sheet so the
+accounts team can fix a wrong category without a developer.
+
+## Where OCR earns its place
+
+OCR is worth it for exactly one thing: **pulling invoice number, date, GSTIN and total off a PDF that
+has no extractable text**. Scanned invoices, photographs, WhatsApp forwards.
+
+It is not worth it for:
+
+- categorising transactions (rules are more accurate and explainable)
+- reading a digital PDF (the text layer is already exact)
+- anything where a wrong number gets silently adopted
+
+So the hybrid design: **rules first, OCR as a fallback, and every OCR-extracted field marked as
+machine-read** with the confidence and the page it came from. Anything below threshold goes to a review
+queue instead of the ledger. That distinction — machine-read versus human-verified — is the difference
+between an automation a CA will sign off on and one they will not.
+
+## Lessons
+
+1. **Land raw, transform never-in-place.** Every pipeline that edited source files has been rebuilt at
+   least once.
+2. **Normalise before you match.** Most "reconciliation" problems are key problems.
+3. **State your allocation assumption on the report.** FIFO is a choice, not a fact.
+4. **Keep rules in the client's hands.** A rule table in a sheet beats a clever model nobody can audit.
+5. **Flag, do not guess.** An exception list builds trust; a silently auto-filled value destroys it.

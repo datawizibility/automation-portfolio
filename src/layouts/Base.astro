@@ -1,0 +1,157 @@
+---
+import '../styles/global.css';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  /** Set false on the home page so the title is not suffixed. */
+  suffix?: boolean;
+  image?: string;
+  type?: 'website' | 'article';
+  publishedTime?: Date;
+  modifiedTime?: Date;
+  tags?: string[];
+  jsonLd?: Record<string, unknown>;
+  noindex?: boolean;
+  /** Shows the reading-progress bar and enables code copy buttons. */
+  article?: boolean;
+}
+
+const {
+  title,
+  description,
+  suffix = true,
+  image,
+  type = 'website',
+  publishedTime,
+  modifiedTime,
+  tags = [],
+  jsonLd,
+  noindex = false,
+  article = false,
+} = Astro.props;
+
+const site = Astro.site ?? new URL('https://automation-portfolio-amber.vercel.app');
+const canonical = new URL(Astro.url.pathname, site).href;
+const fullTitle = suffix ? `${title} · datawizibility` : title;
+const ogImage = image ? new URL(image, site).href : undefined;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <meta name="theme-color" content="#08080c" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate" type="application/rss+xml" title="datawizibility · automation journal" href="/rss.xml" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content={type} />
+    <meta property="og:site_name" content="datawizibility" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    {ogImage && <meta property="og:image" content={ogImage} />}
+    {publishedTime && <meta property="article:published_time" content={publishedTime.toISOString()} />}
+    {modifiedTime && <meta property="article:modified_time" content={modifiedTime.toISOString()} />}
+    {tags.map((t) => <meta property="article:tag" content={t} />)}
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content={ogImage ? 'summary_large_image' : 'summary'} />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    {ogImage && <meta name="twitter:image" content={ogImage} />}
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+
+    {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />}
+  </head>
+  <body>
+    {article && <div class="progress" id="progress"></div>}
+    <Header />
+    <main>
+      <slot />
+    </main>
+    <Footer />
+
+    <script>
+      // --- copy buttons on every code block -----------------------------
+      const pres = document.querySelectorAll<HTMLPreElement>('.prose pre');
+      pres.forEach((pre) => {
+        const code = pre.querySelector('code');
+        if (!code) return;
+        const lang = pre.getAttribute('data-language');
+        if (lang) pre.setAttribute('data-lang', lang);
+
+        const btn = document.createElement('button');
+        btn.className = 'copy-btn';
+        btn.type = 'button';
+        btn.textContent = 'copy';
+        const reset = () => {
+          btn.textContent = 'copy';
+          btn.classList.remove('copied');
+        };
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(code.innerText);
+            btn.textContent = 'copied';
+            btn.classList.add('copied');
+            setTimeout(reset, 1600);
+          } catch {
+            reset();
+          }
+        });
+        pre.appendChild(btn);
+      });
+
+      // --- reading progress ---------------------------------------------
+      const bar = document.getElementById('progress');
+      if (bar) {
+        const update = () => {
+          const h = document.documentElement;
+          const max = h.scrollHeight - h.clientHeight;
+          bar.style.width = max > 0 ? `${(h.scrollTop / max) * 100}%` : '0%';
+        };
+        update();
+        addEventListener('scroll', update, { passive: true });
+        addEventListener('resize', update);
+      }
+
+      // --- active heading in the table of contents ----------------------
+      const tocLinks = document.querySelectorAll<HTMLAnchorElement>('.toc a');
+      if (tocLinks.length) {
+        const map = new Map<string, HTMLAnchorElement>();
+        tocLinks.forEach((a) => {
+          const id = decodeURIComponent(a.hash.slice(1));
+          if (id) map.set(id, a);
+        });
+        const headings = [...document.querySelectorAll<HTMLElement>('.prose h2[id], .prose h3[id]')];
+        if (headings.length) {
+          const obs = new IntersectionObserver(
+            (entries) => {
+              entries.forEach((entry) => {
+                if (!entry.isIntersecting) return;
+                tocLinks.forEach((l) => l.classList.remove('active'));
+                map.get(entry.target.id)?.classList.add('active');
+              });
+            },
+            { rootMargin: '-90px 0px -70% 0px', threshold: 0 }
+          );
+          headings.forEach((h) => obs.observe(h));
+        }
+      }
+    </script>
+  </body>
+</html>

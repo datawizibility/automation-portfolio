@@ -1,0 +1,175 @@
+---
+title: 'Google Colab for CA firms: Python with nothing to install'
+description: 'The install problem is the whole problem. How to run real Python finance work in a browser tab, the parameter-cell pattern that makes it safe for non-developers, and the limits nobody mentions.'
+date: 2026-12-08
+tags: ['python', 'recipe', 'excel']
+stack: ['Python', 'Google Colab', 'pandas']
+featured: true
+---
+
+Every Python proposal to an Indian CA firm dies at the same sentence: *"you'll need to install
+Anaconda."*
+
+It is not laziness. It is that the machine is a shared office desktop, IT does not take tickets for
+staff laptops, the articles are mid-filing, and nobody is going to spend an afternoon on a 4 GB
+installer so that a script can run once a month.
+
+**Google Colab removes the install.** That single property makes it the highest-leverage Python
+environment for this audience, and almost nobody writes about it that way. Everyone writes tutorials
+about training models. Practically nobody writes about the fact that it is a free, zero-install,
+browser-based Python runtime that can read a Google Drive folder — which is exactly what a finance
+team already uses.
+
+## What it actually is
+
+A Jupyter notebook running on a Google-managed Linux machine, opened in a browser tab.
+
+- No install, no admin rights, no PATH editing
+- Python 3 with `pandas`, `numpy`, `openpyxl` and a large scientific stack pre-installed
+- Persistent storage via **Google Drive**, not the local disk
+- Shareable like any Google Doc — the partner can open the same notebook
+- Free
+
+That is a genuinely unusual combination. The machine is borrowed and temporary; the data is not.
+
+## The setup that goes at the top of every notebook
+
+Two cells. The first mounts Drive:
+
+```python
+from google.colab import drive
+drive.mount('/content/drive')
+```
+
+After that, `/content/drive/MyDrive/...` is the user's Drive. Your client folder
+`MyDrive/Clients/Acme/Bank` is a normal path.
+
+The second installs anything not pre-installed. **This runs every time the runtime restarts** —
+packages do not persist. Put it in a cell near the top so "Run all" always works:
+
+```python
+!pip install -q pdfplumber python-calamine
+```
+
+The `-q` matters: unquiet installs print hundreds of lines that scroll the interesting output off the
+screen, and a non-developer will assume something broke.
+
+## The parameter cell
+
+This is the pattern that turns a notebook into a tool. One cell at the very top, containing only the
+things a user is allowed to change:
+
+```python
+# ============================================================
+#  PARAMETERS  —  edit this cell only
+# ============================================================
+CLIENT       = 'Acme Industries'
+FY           = '2026-27'
+INPUT_DIR    = f'/content/drive/MyDrive/Clients/{CLIENT}/Bank'
+OUTPUT_FILE  = f'/content/drive/MyDrive/Clients/{CLIENT}/out/Bank_Normalised_{FY}.xlsx'
+DRY_RUN      = True   # set False to actually write the output
+# ============================================================
+```
+
+Three rules make this work in practice:
+
+1. **Nothing else in the notebook contains a path.** Every later cell refers to `INPUT_DIR`. If a path
+   is hard-coded halfway down, the parameter cell is a lie.
+2. **`DRY_RUN` defaults to `True`.** The first run validates and prints; it does not overwrite a client
+   file. Users flip it when the preview looks right.
+3. **The cell is labelled and ugly.** All-caps banner comments are not pretty, and they are the reason
+   someone can find the cell at 11 p.m.
+
+Then the workflow for the user is: *open notebook → change two values → Runtime → Run all*. That is
+teachable in ninety seconds and it survives staff turnover.
+
+## A realistic job: twelve bank CSVs into one sheet
+
+The honest shape of a Colab task is **read a folder, transform, write one file back**. Anything more
+ambitious belongs somewhere else (see the limits below).
+
+```python
+import glob
+import os
+import pandas as pd
+
+files = sorted(glob.glob(os.path.join(INPUT_DIR, '*.csv')))
+if not files:
+    raise SystemExit(f'No CSVs found in {INPUT_DIR}')
+
+frames = []
+for path in files:
+    df = pd.read_csv(path, skiprows=0, thousands=',', dtype=str)
+    df['_source'] = os.path.basename(path)
+    frames.append(df)
+
+raw = pd.concat(frames, ignore_index=True)
+print(f'{len(files)} files, {len(raw):,} rows')
+
+if DRY_RUN:
+    print(raw.head(10).to_string())
+    print('\nDRY RUN — nothing written.')
+else:
+    os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
+    raw.to_excel(OUTPUT_FILE, index=False)
+    print(f'Wrote {OUTPUT_FILE}')
+```
+
+Note `dtype=str`. It is not laziness — it is the only way to keep GSTINs, invoice numbers with leading
+zeros, and account numbers intact. Let pandas infer and `00123` becomes `123`, and a 15-character GSTIN
+becomes a float in scientific notation. That bug reaches the client before you do.
+
+## The limits, stated plainly
+
+This is the part the tutorials skip. Colab is excellent *because* it is ephemeral, and the same property
+makes it wrong for some jobs.
+
+| Limit | What it means for you |
+| --- | --- |
+| **No scheduler** | There is no cron. Nothing runs at 7 a.m. by itself. Colab Pro does not fix this. |
+| **Runtime is temporary** | Disconnect (roughly 90 min idle, or after a long session) and all variables and `/content` files are gone. Only Drive persists. |
+| **Installs do not persist** | `pip install` must be re-run each session |
+| **Shared machine** | Client data is processed on a Google VM. For a CA firm this is a third-party processing question, not a technical one |
+| **Output is interactive** | Nothing collects a result and emails it. Someone has to open the notebook |
+
+The scheduling gap is the big one, and it has its own post:
+[how to actually run Python on a schedule](/blog/scheduling-python-without-a-server/).
+
+## The confidentiality point, which matters more than the code
+
+Client bank statements and ledgers on a Google-managed VM is a decision, not a default.
+
+A reasonable position for a CA firm:
+
+- **Synthetic or anonymised data** — Colab is fine, no question.
+- **Client data with a clear engagement letter** that permits cloud processing — fine, and most modern
+  letters do.
+- **Client data with no such clause, or a sensitive audit** — do not use a free Colab runtime. Run the
+  same notebook locally, or on infrastructure the firm controls.
+
+The code is identical in all three cases, which is the point of writing it portable: no hard-coded
+paths, no local-only dependencies. If the confidentiality answer changes, the notebook moves.
+
+## Colab versus the alternatives
+
+| Option | Install | Persistent | Scheduled | Right for |
+| --- | --- | --- | --- | --- |
+| **Colab** | none | Drive | no | Ad-hoc analysis, one-off cleans, teaching |
+| Local Python | yes | yes | yes | Client data that must stay on-prem |
+| Excel + Power Query | none | yes | on open | Small data, non-technical users |
+| GitHub Actions | none | repo | **yes** | Recurring jobs on Drive/API data |
+| Cloud Run / VM | none | yes | **yes** | Production, multi-user |
+
+Colab sits in a specific, genuinely useful niche: **the first Python a finance team ever runs.** Get
+them through that door and the rest is a budget conversation.
+
+## What to hand over
+
+The deliverable is not the notebook. It is:
+
+1. The notebook, shared with the firm's Google account, in a folder they already own
+2. A one-page "how to run it" with two screenshots
+3. The parameter cell documented as *the only thing you change*
+4. A worked example on dummy data so they can run it before trusting it on a client file
+
+That package has been accepted where a `pip install` never was.

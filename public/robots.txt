@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://automation-portfolio-amber.vercel.app/sitemap-index.xml

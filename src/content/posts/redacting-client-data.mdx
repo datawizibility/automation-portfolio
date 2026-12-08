@@ -1,0 +1,131 @@
+---
+title: 'Redacting client data before you screenshot it'
+description: 'A five-minute checklist for turning a live client workbook into a shareable screenshot — because a blog post is not worth a confidentiality breach.'
+date: 2026-11-24
+tags: ['recipe', 'excel', 'sheets']
+stack: ['Google Sheets', 'Excel', 'Process']
+---
+
+Every automation write-up needs a screenshot. Every screenshot of a real workbook contains something
+that should not be public: an entity name, a PAN, a GSTIN, a bank account, a salary, a customer.
+
+The mistake is doing the redaction at the end, in an image editor, on the screenshot. That is slow,
+error-prone, and irreversible. The right move is a **disposable copy** and a numbered checklist.
+
+This is the checklist I run before any screenshot leaves my machine.
+
+## 1. Never screenshot the client's file
+
+Make a working copy first, in a clean folder, named `SAMPLE_<project>`. Then work only in the copy.
+
+The reason is not paranoia about the image. It is that screenshotting the live file means the toolbar,
+the tab bar, the recent-files list, and the title bar all carry identifying information — and those are
+exactly the parts people forget to crop.
+
+## 2. Replace, do not hide
+
+Deleting rows is bad (the screenshot loses credibility and the structure). Hiding columns is worse (a
+filter or a frozen pane reveals it later).
+
+**Replace values with plausible fakes of the same shape.** A 10-character PAN becomes another
+10-character PAN-shaped string. A 15-character GSTIN becomes a valid-checksum one — use the
+[checksum recipe](/blog/gstin-checksum-validator/) so the demo data is actually correct.
+
+| Field | Keep | Replace with |
+| --- | --- | --- |
+| Entity name | length | `Acme Industries Pvt Ltd` |
+| PAN | 10-char shape + entity-type letter | consistent fake |
+| GSTIN | 15-char shape, valid checksum | per-state fake |
+| Amounts | magnitude and distribution | rounded or scaled |
+| Dates | relative spacing | keep — dates are rarely identifying |
+| Invoice numbers | format | sequential fake |
+| Bank account | length | same-length digits |
+
+Keeping the *shape* is what makes the screenshot useful. A demo with `X` in every cell teaches the
+reader nothing.
+
+## 3. Kill the surrounding context
+
+Before the shot:
+
+- Close every other tab and window
+- Turn off the browser's bookmarks bar
+- Check the window title — it often contains the file name *and* the client name
+- Check the Drive/Excel recent-files list if it is visible
+- Check the formula bar — it may reveal a path or a named range with a client name
+- Check the sheet tabs at the bottom
+- Check the notification area for a message preview
+
+That last one is the most common leak and the least expected.
+
+## 4. The scrub pass
+
+Do not trust yourself to have replaced everything. Complete this table before capturing:
+
+```text
+[ ] Entity / company names
+[ ] PAN
+[ ] GSTIN / TAN / CIN
+[ ] Bank account numbers and IFSC
+[ ] Customer and vendor names
+[ ] Employee names and salary figures
+[ ] Addresses, phone numbers, emails
+[ ] Invoice numbers traceable to a client
+[ ] File names in tabs, title bar, formula bar
+[ ] Screenshot metadata (see step 6)
+```
+
+## 5. Anonymise consistently, not randomly
+
+If "Alpine Textiles" appears on six tabs, it must become the same fake name on all six. Otherwise a
+reader who is also a client notices that the "same" vendor has three names, and the screenshot loses
+authority.
+
+Keep a **mapping tab** in the sample workbook: real value → fake value. Delete that tab before sharing
+the file itself, but keep it while you are producing screenshots.
+
+## 6. Strip the metadata
+
+PNG and JPEG files carry EXIF and text chunks. Screenshots from some tools include the application
+name, the OS user, and occasionally a window title.
+
+- Re-export rather than sharing the raw capture
+- On Windows: `Get-Item shot.png | Select-Object -ExpandProperty ...`, or simply re-save through an
+  editor that drops metadata
+- Prefer PNG over JPEG for screenshots (no compression artefacts on text, no EXIF by default from most
+  capture tools)
+
+A quick strip with ImageMagick:
+
+```powershell
+magick shot.png -strip -quality 92 shot-clean.png
+```
+
+## 7. Decide what you are allowed to show at all
+
+Some things are not redactable. If a screenshot's *insight* depends on a real client's numbers, that
+insight is not publishable — no amount of blurring fixes it.
+
+The test: **if the client saw this screenshot, would they recognise their own file?** If yes, it is
+still theirs. Rebuild the example with synthetic data.
+
+That is also why every post on this site that shows structure uses a generated dataset. It is slower
+to produce and it is the only version that is safe to leave up for years.
+
+## 8. The five-minute version
+
+If you only do four things:
+
+1. Work in `SAMPLE_*`, never the live file
+2. Replace values with same-shape fakes
+3. Close every other window and clear the title bar
+4. Re-save the image to strip metadata
+
+## Why this is worth writing down
+
+Client work generates the best material, and the confidentiality obligation does not pause because you
+want to write a post. A documented checklist makes publication a routine step instead of a risk
+decision — and it means you can write about a project without asking the client for anything.
+
+The other benefit is less obvious: building a synthetic dataset forces you to understand the data
+model. Half the posts on this site got clearer once I had to fake the inputs convincingly.

@@ -1,0 +1,88 @@
+---
+title: 'TaskFlow: running a CA office on Apps Script'
+description: 'Task assignment, SLA escalation and performance dashboards for a CA firm — and the hard limits of building production workflow inside Google Workspace.'
+date: 2026-10-29
+tags: ['apps-script', 'sheets', 'build-log']
+stack: ['Google Apps Script', 'Google Sheets', 'Gmail']
+project: 'taskflow'
+---
+
+A CA firm's work is a queue with legal deadlines attached. Every filing has an owner, a due date, a
+client, and an evidence trail. In practice it is tracked in a WhatsApp group and one partner's
+memory — which works until the partner is on leave.
+
+TaskFlow is the system that replaced that: assignment, SLA tracking, escalation, daily digests and a
+performance dashboard, all inside a Google Sheet.
+
+## The design constraint nobody mentions
+
+The users are **chartered accountants, not developers**, and they are billing by the hour. Any
+interface that requires training will be abandoned. So the entire system had to read as a sheet they
+already understand:
+
+- one row per task, with familiar columns
+- status changed by dropdown, not by form
+- digests in email, because email is where they already live
+- dashboards rendered as charts on a separate tab, not a web app
+
+That last decision is deliberate. A web app would have been nicer and would have been used by two
+people.
+
+## Data model
+
+Four tabs do all the work:
+
+| Tab | Holds |
+| --- | --- |
+| `Tasks` | one row per task: client, type, owner, due date, status, filed date |
+| `Clients` | client master: entity, GSTIN, contact, partner |
+| `SLA` | task type → turnaround days, escalation chain |
+| `Config` | recipients, firm name, digest time, feature flags |
+
+Keeping config in a tab rather than in the script matters: the partner can change the digest
+recipient without asking anyone.
+
+## What actually runs
+
+1. **Assignment.** New task → owner resolved from client partner mapping, due date computed from
+   `SLA` turnaround, escalation date stamped.
+2. **Daily digest.** One email per owner at a fixed hour: what is due today, what is overdue, what is
+   unassigned. Built as a single HTML table, not one email per task.
+3. **Escalation.** Overdue by *n* days → copy the reviewer; by *m* days → copy the partner. Escalation
+   level is a column, so re-running the job is idempotent.
+4. **Performance.** Completed vs due by owner and by month, plus a simple on-time percentage. No
+   ranking of people — that fights the culture and gets the dashboard ignored.
+
+## What broke
+
+**The six-minute wall.** The first digest builder iterated rows and called `setValue` per cell to
+stamp "digest sent". At a few hundred tasks it was fine; at a few thousand the run started timing out
+mid-write, which left the sheet half-stamped and the digest half-sent. The fix is unglamorous: read
+the whole range with `getValues()`, compute in memory, write back once with `setValues()`.
+
+**Duplicate sends.** A timeout plus a retry is two digests. Every job now writes a
+`digest_sent_<date>` flag in `Config` *before* sending, and checks it on entry. Cheap insurance.
+
+**Trigger sprawl.** Each test copy of the sheet carried its own daily trigger. Six copies, six digests,
+all at 08:30. Same lesson as the compliance tracker: triggers belong to exactly one canonical file,
+and there needs to be a way to list and delete them.
+
+**Timezone.** `new Date()` on a Workspace account is not necessarily IST. Every date comparison now
+goes through the spreadsheet's timezone explicitly.
+
+## What I would do differently
+
+- **Start with the digest, not the dashboard.** The digest is the thing that changes behaviour. The
+  dashboard is what proves it later.
+- **Treat email as a rendering target with tests.** Subject line, sorting, and the "no tasks" case all
+  need to be checked, because nobody reports a digest that silently stopped.
+- **Put a kill switch in `Config`.** One cell that disables all outgoing mail. It has saved a client
+  relationship at least once.
+
+## Takeaway
+
+Apps Script is a legitimate production platform for office workflow, with a narrow envelope: small
+data volumes, low concurrency, tolerant users, and a strong need for zero installation. Inside that
+envelope it is dramatically cheaper than anything else. Outside it — high volume, many concurrent
+writers, strict SLAs on the automation itself — it will fail in ways that look like bugs but are
+actually quota.

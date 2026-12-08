@@ -1,0 +1,192 @@
+---
+title: 'Your Apps Script is sending duplicate emails'
+description: 'Two triggers, one file, and a client who got fourteen reminders. A practical audit for trigger sprawl, plus the idempotency pattern that stops the bleeding.'
+date: 2026-11-28
+tags: ['failure-modes', 'apps-script', 'gst']
+stack: ['Google Apps Script', 'Google Sheets']
+featured: true
+---
+
+This is the most common production failure I see in Apps Script, and it almost never looks like a bug
+report. What arrives is: *"why did the client get four emails this morning?"*
+
+The code is usually fine. The **environment** is not.
+
+## What actually happens
+
+A sheet with a daily digest gets duplicated — to test a change, to start a new client, to keep a
+backup. Google's "Make a copy" preserves the bound script and, in many cases, **the triggers**. Now two
+files run the same job against the same data.
+
+Three copies is three digests. Ten copies is a support incident.
+
+The same thing happens with a copy-and-paste install: someone pastes the script into a new file, runs
+`onOpen`, the installer creates a trigger, and the old file is still live because nobody deleted it.
+
+## Audit first
+
+Open the script editor and run this. It lists every trigger on the file, which function it calls, and
+when it fires:
+
+```javascript
+function listTriggers() {
+  const rows = ScriptApp.getProjectTriggers().map(t => [
+    t.getHandlerFunction(),
+    t.getEventType().toString(),
+    t.getTriggerSource().toString(),
+    t.getUniqueId(),
+  ]);
+  Logger.log(rows.map(r => r.join(' | ')).join('\n'));
+  return rows;
+}
+```
+
+Then look for these smells:
+
+| Smell | Meaning |
+| --- | --- |
+| Two triggers on the same handler | Duplicate install — delete one |
+| A `CLOCK` trigger with no time window | Fires at an unpredictable hour |
+| A trigger whose handler no longer exists | Orphan from an old version |
+| A trigger created inside `onOpen` | Re-created on every open — unbounded growth |
+| `getProjectTriggers()` returning 10+ | Nobody is managing this |
+
+Apps Script caps you at **20 triggers per script per user**. If you are near that, you are not
+automating; you are accumulating.
+
+## Fix: one owner, declared installs
+
+A trigger should be created by exactly one function, and that function should be safe to run twice.
+
+```javascript
+const HANDLERS = {
+  runDailyDigest: 'DAILY_DIGEST',
+  runEscalations: 'DAILY_ESCALATIONS',
+};
+
+function installTriggers() {
+  // Remove anything we own before re-creating it.
+  ScriptApp.getProjectTriggers().forEach(t => {
+    if (Object.keys(HANDLERS).includes(t.getHandlerFunction())) {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+
+  ScriptApp.newTrigger('runDailyDigest').timeBased().atHour(8).nearMinute(30).everyDays(1).create();
+  ScriptApp.newTrigger('runEscalations').timeBased().atHour(9).everyDays(1).create();
+}
+```
+
+Note what this does **not** do: it does not wipe triggers it does not recognise, so a trigger installed
+by an add-on or by the *other* copy of the script survives. That is intentional — but it also means
+`installTriggers()` in file B cannot clean up file A. Cross-file cleanup has to be manual.
+
+## Fix: make the job idempotent
+
+Trigger hygiene reduces the blast radius. Idempotency is what actually makes a duplicate run harmless.
+
+The pattern: **claim the work before doing it**, using `PropertiesService` or a lock column in the
+sheet.
+
+```javascript
+function runDailyDigest() {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+  const key = `digest_sent_${today}`;
+
+  if (props.getProperty(key)) {
+    Logger.log(`Digest already sent for ${today}, skipping.`);
+    return;
+  }
+
+  // Claim first, send second. A crash after this line means no digest —
+  // which is recoverable. A crash before it means a duplicate — which is not.
+  props.setProperty(key, new Date().toISOString());
+
+  try {
+    sendDigest();
+  } catch (err) {
+    props.deleteProperty(key); // release the claim so a retry can work
+    throw err;
+  }
+}
+```
+
+The ordering is the whole idea. Claiming before sending means the failure mode is a **missing** email,
+which someone reports. Sending before claiming means the failure mode is **duplicate** emails, which
+everyone reports to the partner instead of to you.
+
+## The concurrency case
+
+If two executions can overlap — a manual run while the trigger fires — a property check is not atomic.
+Wrap the critical section:
+
+```javascript
+function runWithLock(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30 * 1000)) {
+    Logger.log('Another run holds the lock, exiting.');
+    return;
+  }
+  try {
+    fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+```
+
+`tryLock`, not `waitLock`. If a run is already in progress, the correct behaviour is to skip, not to
+queue a second identical job.
+
+## The quotas you will hit next
+
+The other half of "it stopped working" is the execution envelope:
+
+| Limit | Value | What it looks like when you hit it |
+| --- | --- | --- |
+| Simple trigger runtime | 30 seconds | Fails with no email, no log |
+| Installable trigger runtime | 6 minutes | `Exceeded maximum execution time` |
+| Total trigger runtime | 90 min/day (consumer), 6 h/day (Workspace) | Jobs silently stop for the rest of the day |
+| Email recipients/day | ~100 (consumer), 1,500 (Workspace) | Digest fails for the tail of the list |
+
+The runtime ones are the important ones. A job that takes 40 seconds in testing will take 90 in
+production, because production has 8,000 rows and testing had 80.
+
+The structural fixes, in order of effect:
+
+1. **One read, one write.** `getValues()` → compute in memory → `setValues()`. Never `setValue` in a
+   loop.
+2. **Batch the side effects.** One email with an HTML table, not forty emails.
+3. **Chunk the work.** Split by month or by entity, and process one chunk per run, tracking progress in
+   properties.
+4. **Move the heavy lifting out.** If you genuinely need to process 200k rows, that is a Python job that
+   Apps Script calls, not an Apps Script job.
+
+## The header comment
+
+Every build now starts with this, because the person debugging at 9 a.m. is not the person who wrote it:
+
+```javascript
+/**
+ * DAILY COMPLIANCE DIGEST
+ *
+ * Triggers: runDailyDigest (08:30 IST), runEscalations (09:00 IST)
+ * Installed by: installTriggers() — safe to re-run, deletes only its own handlers.
+ *
+ * TO STOP ALL EMAIL IMMEDIATELY:
+ *   Config tab, cell B2 ("mail_enabled") -> FALSE
+ *
+ * If duplicate emails are reported:
+ *   1. Run listTriggers() in this file
+ *   2. Check for other copies of this sheet with live triggers
+ *   3. Delete the triggers on the copies, keep this file
+ */
+```
+
+Ten minutes of writing. It has prevented at least three bad weeks.
+
+## The rule
+
+> An automation is not "done" when it sends the right email. It is done when sending it **twice** is
+> harmless, and when anyone on the team can turn it off without reading the code.

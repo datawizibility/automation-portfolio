@@ -1,0 +1,246 @@
+---
+title: 'Scheduling a Python script when Colab has no cron'
+description: 'Colab is interactive only. Four ways to make Python run itself — Windows Task Scheduler, GitHub Actions, an Apps Script webhook, Cloud Run — and how to pick based on where the data lives.'
+date: 2026-12-06
+tags: ['python', 'powershell', 'recipe', 'failure-modes']
+stack: ['Python', 'GitHub Actions', 'PowerShell', 'Google Cloud']
+---
+
+The first question after "this works" is always "can it run on its own at 7 a.m.".
+
+For a notebook in Google Colab, the answer is no. There is no cron, no scheduler, no trigger. Colab
+Pro does not add one. It is an interactive environment by design.
+
+So the script has to leave the notebook. The good news: every option below runs the *same* `main.py`.
+Pick the host, not the code.
+
+## Decide by where the data lives
+
+This is the only decision that matters, and it is not a matter of taste.
+
+| Data lives in | Scheduler | Why |
+| --- | --- | --- |
+| Tally on an office PC, local downloads, a mapped drive | **Windows Task Scheduler** | The cloud cannot reach that machine |
+| Google Drive, Sheets, Gmail | **GitHub Actions** or Apps Script | Both can authenticate and reach it |
+| An API only | **GitHub Actions** | Simplest, free, versioned |
+| Production, multiple users, needs monitoring | **Cloud Run Jobs + Scheduler** | Real infrastructure, real logs |
+
+Getting this wrong is the classic mistake: building a beautiful GitHub Actions workflow for a script
+that reads `D:\TallyData`, then wondering why it produces nothing. The runner is a fresh Ubuntu machine
+in another country. It has never heard of your `D` drive.
+
+## Option A — Windows Task Scheduler
+
+Correct for anything that must touch a local machine: Tally on port 9000, a downloads folder, an Excel
+file someone syncs, a network share.
+
+The GUI works, but the scriptable version is easier to hand over:
+
+```powershell
+$action  = New-ScheduledTaskAction -Execute "C:\Python312\python.exe" `
+             -Argument "main.py" `
+             -WorkingDirectory "D:\automation\gst-recon"
+
+$trigger = New-ScheduledTaskTrigger -Daily -At 7:00AM
+
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
+              -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+
+Register-ScheduledTask -TaskName "GST Recon 07:00" `
+  -Action $action -Trigger $trigger -Settings $settings -RunLevel Highest
+```
+
+Test it immediately, do not wait until tomorrow:
+
+```powershell
+Start-ScheduledTask -TaskName "GST Recon 07:00"
+Get-ScheduledTaskInfo -TaskName "GST Recon 07:00"
+```
+
+### The four ways this fails
+
+1. **Relative paths.** The task's working directory is not what you think. Either set
+   `-WorkingDirectory` (above) or use absolute paths in the script. Half of all "works manually, fails
+   on schedule" reports are this.
+2. **The wrong Python.** `python.exe` on the PATH of the logged-in user is not the one the task sees.
+   Always the full path to the interpreter.
+3. **"Run only when user is logged on".** The default. The laptop locks, the task does not run. Use
+   "Run whether user is logged on or not" — which then requires storing credentials, and will fail if
+   the password changes.
+4. **No alerting.** A scheduled task that fails at 7 a.m. produces a status code in a dialog nobody
+   opens. Write a log file, and have the script exit non-zero and send a mail on exception.
+
+Minimum viable hardening:
+
+```python
+import logging, sys
+from datetime import datetime
+
+logging.basicConfig(
+    filename='run.log',
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(message)s',
+)
+
+def main():
+    ...
+
+if __name__ == '__main__':
+    try:
+        logging.info('start')
+        main()
+        logging.info('ok')
+    except Exception:
+        logging.exception('FAILED')
+        sys.exit(1)
+```
+
+The exit code is the only thing Task Scheduler understands. Without it, a failed run looks identical to
+a successful one.
+
+## Option B — GitHub Actions
+
+The best free scheduler for anything that talks to the cloud. A repository, a YAML file, done.
+
+```yaml
+name: gst-recon
+
+on:
+  schedule:
+    - cron: '30 2 * * *'   # 02:30 UTC = 08:00 IST
+  workflow_dispatch:        # manual "run now" button
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -r requirements.txt
+
+      - run: python main.py
+        env:
+          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+```
+
+`workflow_dispatch` is not optional. You will want to re-run a failed job without editing the file, and
+it gives a non-developer a "Run workflow" button.
+
+### Gotchas that cost an afternoon each
+
+| Gotcha | Detail |
+| --- | --- |
+| **Cron is UTC** | `30 2 * * *` is 08:00 IST. Minus 5:30, always. |
+| **Minimum interval** | 5 minutes. And scheduled runs are often delayed 5–15 min under load — never build a deadline on the exact minute. |
+| **Default branch only** | A schedule on a feature branch never fires. |
+| **60-day inactivity** | Scheduled workflows are disabled after 60 days with no repository activity. A repo that only receives commits from the bot can still trip this — keep a human commit now and then. |
+| **Ephemeral runner** | Every run starts clean. No state between runs; persist to Drive/S3/a commit. |
+| **Secret scope** | Secrets are per-repository. Fork PRs do not get them. |
+
+For the Google side, a **service account** with the Drive/Sheets API scopes, shared on the specific
+folder or sheet — not a personal OAuth token, which expires and locks you out at the worst moment.
+
+Output goes one of three ways: write to a Sheet/Drive directly, upload as a workflow artifact, or commit
+back to the repo. Committing back is convenient and pollutes history within a month. Prefer Drive.
+
+## Option C — Apps Script trigger calling a webhook
+
+Use this when the *client* lives in Google Workspace and you want the scheduler to live there too. An
+Apps Script time-driven trigger is reliable, needs no new tooling, and is already owned by the firm.
+
+```javascript
+function triggerNightlyJob() {
+  const props = PropertiesService.getScriptProperties();
+  const response = UrlFetchApp.fetch(props.getProperty('JOB_URL'), {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + props.getProperty('JOB_TOKEN') },
+    payload: JSON.stringify({ job: 'gst-recon' }),
+    muteHttpExceptions: true,
+  });
+
+  const code = response.getResponseCode();
+  if (code < 200 || code >= 300) {
+    MailApp.sendEmail(
+      props.getProperty('ALERT_EMAIL'),
+      'Nightly job failed',
+      'HTTP ' + code + '\n' + response.getContentText().slice(0, 500)
+    );
+  }
+}
+```
+
+Install the trigger once:
+
+```javascript
+function install() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('triggerNightlyJob')
+    .timeBased().atHour(6).everyDays(1).create();
+}
+```
+
+Two rules:
+
+- **`muteHttpExceptions: true`** so a 500 comes back as a response you can inspect, rather than throwing
+  before you can log anything.
+- **The URL must be authenticated.** A webhook with no token is a public endpoint that runs your job.
+  This is the mistake that shows up in a security review.
+
+The target can be a Cloud Run service, a Vercel function, or anything with a public HTTPS endpoint.
+
+## Option D — Cloud Run Jobs + Cloud Scheduler
+
+The production answer. Container, scheduled execution, real logs, retries, no laptop involved.
+
+```bash
+gcloud run jobs create gst-recon \
+  --image asia-south1-docker.pkg.dev/PROJECT/repo/gst-recon:latest \
+  --region asia-south1 \
+  --task-timeout 1800 \
+  --max-retries 1
+
+gcloud scheduler jobs create http gst-recon-daily \
+  --schedule "30 2 * * *" \
+  --time-zone "Asia/Kolkata" \
+  --uri "https://asia-south1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/PROJECT/jobs/gst-recon:run" \
+  --oauth-service-account-email scheduler@PROJECT.iam.gserviceaccount.com
+```
+
+Note `--time-zone "Asia/Kolkata"` — Cloud Scheduler supports it, unlike GitHub Actions. That alone has
+saved me from a DST-style off-by-5:30 bug more than once.
+
+This costs money, needs billing enabled, and is overkill for one script. It is exactly right the moment
+a client asks "what happens if it fails?".
+
+## What to build regardless of host
+
+Whichever option you choose, three things separate a scheduled script from a scheduled incident:
+
+**1. A lock.** Two overlapping runs on the same file will corrupt it. A lock file, or a
+`job_running` row in the sheet, checked at the top.
+
+**2. A heartbeat.** If the job *should* have run and produced nothing, that is a failure. Write a
+`last_success` timestamp somewhere visible — a Sheet cell, a log line — and check it. The most common
+silent failure in scheduled automation is the job that runs, finds zero rows because a filter changed,
+and exits cleanly.
+
+**3. A log you can read from a phone.** Cloud logs are excellent when you are at a desk and useless when
+you are not. A one-line summary appended to a Google Sheet has ended more arguments than any monitoring
+tool.
+
+## The recommendation
+
+For a CA firm with Tally and client files on a Windows machine: **Task Scheduler**, with a log file and
+a heartbeat cell in the workbook. Boring, free, and it works when the internet does not.
+
+For anything that lives in Google Drive: **GitHub Actions**, with `workflow_dispatch` enabled so a human
+can retry it.
+
+For Colab specifically: use it to *build and prove* the script. Never to run it on a schedule. The
+notebook is the prototype; `main.py` on a scheduler is the product.

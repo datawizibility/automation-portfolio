@@ -1,0 +1,51 @@
+---
+import Base from '../../layouts/Base.astro';
+import PostRow from '../../components/PostRow.astro';
+import { getPublishedPosts, tagCounts, tagLabel } from '../../lib/posts';
+
+const posts = await getPublishedPosts();
+const tags = await tagCounts();
+---
+
+<Base
+  title="Blog"
+  description="Build logs, reusable recipes and failure modes from production automation for Indian businesses — Google Apps Script, Power Query, Python, PowerShell and Tally."
+>
+  <section class="hero" style="padding-bottom:1.5rem">
+    <div class="wrap">
+      <span class="eyebrow">The journal</span>
+      <h1>Notes from the build</h1>
+      <p class="lede">
+        Every post starts with a real constraint: a client deadline, a 6-minute Apps Script limit, a
+        Tally export nobody can parse. The interesting part is always what broke on the way.
+      </p>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:0">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Explore by topic</h2>
+        <span class="more" style="color:var(--muted)">{posts.length} posts</span>
+      </div>
+      <div class="tag-cloud">
+        {tags.map(({ tag, count }) => (
+          <a class="tag" href={`/blog/tag/${tag}/`}>
+            {tagLabel(tag)}<span class="tag-count">{count}</span>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:0">
+    <div class="wrap">
+      <div class="post-list">
+        {posts.map((post) => <PostRow post={post} />)}
+      </div>
+      <p style="margin-top:2.5rem;font-size:.86rem;color:var(--muted)">
+        Prefer a reader? <a href="/rss.xml">Subscribe via RSS</a>.
+      </p>
+    </div>
+  </section>
+</Base>

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "astro",
+  "redirects": [
+    {
+      "source": "/post-compliance-tracker.html",
+      "destination": "/blog/post-compliance-tracker/",
+      "permanent": true
+    },
+    { "source": "/post-taskflow.html", "destination": "/blog/post-taskflow/", "permanent": true },
+    { "source": "/post-power-query.html", "destination": "/blog/post-power-query/", "permanent": true },
+    { "source": "/post-tallyforge.html", "destination": "/blog/post-tallyforge/", "permanent": true },
+    { "source": "/post-sebi-agent.html", "destination": "/blog/post-sebi-agent/", "permanent": true },
+    {
+      "source": "/post-gmail-invoice.html",
+      "destination": "/blog/post-gmail-invoice/",
+      "permanent": true
+    },
+    {
+      "source": "/post-other-appscript.html",
+      "destination": "/blog/post-other-appscript/",
+      "permanent": true
+    }
+  ]
+}

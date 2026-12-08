@@ -1,0 +1,246 @@
+---
+title: 'When to stop using Excel: 500,000 rows in pandas'
+description: 'The row limit is not the reason Excel dies — VLOOKUP is. What changes in memory, the dtype traps that corrupt GSTINs, and a full pipeline you can paste into Colab.'
+date: 2026-12-07
+tags: ['python', 'excel', 'recipe']
+stack: ['Python', 'pandas', 'Excel']
+---
+
+The question is never "is Python better than Excel". It is "at what point does this specific job stop
+fitting". For most finance work in an Indian SME, the answer arrives later than you would think and
+earlier than Excel users expect.
+
+## The honest failure modes
+
+**Not the row limit.** Yes, a sheet holds 1,048,576 rows. Almost nobody hits it, because Excel becomes
+unusable long before.
+
+What actually happens:
+
+| Symptom | Real cause |
+| --- | --- |
+| File takes 4 minutes to open | Recalculation on load, thousands of formulas |
+| Typing lags by two seconds | Too many volatile formulas; every keystroke recalculates the chain |
+| `VLOOKUP` returns `#N/A` for a value you can see | Type mismatch: text vs number, or trailing space |
+| Workbook is 180 MB | Formatting applied to entire columns, not used range |
+| "Excel cannot complete this task with available resources" | 32-bit address space (2 GB) |
+| Someone overwrote a formula and nobody noticed | No separation between data and logic |
+
+The lag one is the killer. Excel's recalculation follows a dependency chain, and for a long chain it is
+effectively serial. One volatile function near the top re-evaluates everything beneath it on every edit.
+
+## The VLOOKUP arithmetic
+
+This is where the mental model should change.
+
+A `VLOOKUP` against an unsorted range scans linearly per lookup. 500,000 lookups against a 50,000-row
+vendor master is roughly **25 billion comparisons** — and Excel does them one at a time, single-threaded.
+
+`pd.merge` builds a hash table. The same job is **one pass to build, one pass to probe** — a few hundred
+milliseconds.
+
+That is not a constant-factor improvement. It is a different algorithm. It is also why "my laptop can't
+handle it" is usually false: the laptop is fine, the approach is quadratic.
+
+```python
+# Excel: 500,000 × VLOOKUP  →  tens of minutes
+# pandas: hash join        →  under a second
+merged = bills.merge(vendors, on='vendor_code', how='left', validate='many_to_one')
+```
+
+`validate='many_to_one'` is worth adopting everywhere. It fails loudly if the vendor master has
+duplicate codes — which is a data problem you want to know about, not silently fan out into doubled
+amounts.
+
+## Reading the file is the slow part
+
+This surprises people. `pd.read_excel` is the bottleneck, not the transform.
+
+`openpyxl` parses the xlsx XML and materialises cells through Python objects. A 500,000-row workbook is
+tens of seconds and several GB of RAM — before you have computed anything.
+
+Three fixes, in order of effort:
+
+**1. Use the calamine engine** (pandas 2.2+). It is a Rust reader and is dramatically faster:
+
+```python
+df = pd.read_excel(path, engine='calamine', dtype=str)
+```
+
+**2. Stop passing xlsx around.** If a human does not need to *see* the 500k rows, the intermediate
+should be CSV or Parquet:
+
+```python
+df.to_parquet('staging.parquet', index=False)   # needs pyarrow
+back = pd.read_parquet('staging.parquet')
+```
+
+Parquet keeps dtypes and is a fraction of the size. The final deliverable can still be a pretty xlsx
+built from the small summary.
+
+**3. Read only what you need** when the file is wide:
+
+```python
+df = pd.read_excel(path, usecols=['GSTIN', 'Invoice No', 'Taxable Value', 'IGST', 'CGST', 'SGST'])
+```
+
+## The dtype traps that corrupt client data
+
+This section is the reason to read the post even if you already use pandas.
+
+```python
+# WRONG on Indian finance data
+df = pd.read_excel(path)
+```
+
+What goes wrong:
+
+| Column | What pandas does | Consequence |
+| --- | --- | --- |
+| GSTIN `27AAPFU0939F1ZV` | stays `object` — fine | — |
+| Numeric-looking GSTIN, invoice no `00123` | becomes `123` | Invoice no longer matches the portal |
+| Bank account / IFSC-numeric | float, scientific notation | Statement no longer reconciles |
+| `PAN` with mixed case | fine | — |
+| TDS section `194C` | sometimes numeric `194` | Section lost |
+
+The fix is one argument:
+
+```python
+df = pd.read_excel(path, dtype=str)
+```
+
+Read **everything** as text, then convert deliberately:
+
+```python
+money_cols = ['Taxable Value', 'IGST', 'CGST', 'SGST', 'Total']
+for c in money_cols:
+    df[c] = pd.to_numeric(df[c].str.replace(',', '', regex=False), errors='coerce')
+
+date_cols = ['Invoice Date']
+for c in date_cols:
+    df[c] = pd.to_datetime(df[c], errors='coerce', dayfirst=True)
+```
+
+Two details:
+
+- `dayfirst=True` — without it, `04/11/2026` is April 11th. Every Indian date column needs this.
+- `errors='coerce'` — turns unparseable values into `NaT` / `NaN` instead of raising. Then **count them**.
+  Silent coercion is how a wrong report gets signed.
+
+```python
+for c in money_cols + date_cols:
+    bad = df[c].isna().sum()
+    if bad:
+        print(f'{c}: {bad} values could not be parsed')
+```
+
+## The memory win nobody uses
+
+Repeated strings dominate finance data. Vendor names, state names, ledger groups, status values.
+
+```python
+for c in ['Vendor', 'State', 'Ledger Group', 'Status']:
+    df[c] = df[c].astype('category')
+```
+
+On a file with a few hundred distinct values across 500k rows, this routinely cuts memory by half or
+more. Check it rather than guessing:
+
+```python
+df.info(memory_usage='deep')
+```
+
+## A full pipeline
+
+Read, clean, join, aggregate, write. This is the shape of most of the work.
+
+```python
+import pandas as pd
+
+bills = pd.read_excel('bills.xlsx', dtype=str, engine='calamine')
+master = pd.read_excel('vendor_master.xlsx', dtype=str, engine='calamine')
+
+# --- keys ---------------------------------------------------------
+def clean_key(s):
+    return (s.fillna('')
+             .str.upper()
+             .str.replace(r'[^A-Z0-9]', '', regex=True))
+
+bills['gstin_key'] = clean_key(bills['GSTIN']).str[:15]
+master['gstin_key'] = clean_key(master['GSTIN']).str[:15]
+
+# --- money --------------------------------------------------------
+for df in (bills,):
+    for c in ['Taxable Value', 'IGST', 'CGST', 'SGST']:
+        df[c] = pd.to_numeric(df[c].str.replace(',', '', regex=False), errors='coerce').fillna(0)
+
+bills['total_tax'] = bills[['IGST', 'CGST', 'SGST']].sum(axis=1)
+
+# --- join (validated) --------------------------------------------
+joined = bills.merge(
+    master[['gstin_key', 'Legal Name', 'State']],
+    on='gstin_key', how='left', validate='many_to_one'
+)
+
+# --- aggregate ----------------------------------------------------
+summary = (joined
+    .groupby(['State', 'Legal Name'], dropna=False)
+    .agg(invoices=('Invoice No', 'nunique'),
+         taxable=('Taxable Value', 'sum'),
+         tax=('total_tax', 'sum'))
+    .reset_index()
+    .sort_values('tax', ascending=False))
+
+# --- unmatched, which is the interesting part --------------------
+unmatched = joined[joined['Legal Name'].isna()]
+print(f'{len(unmatched):,} of {len(bills):,} rows had no vendor master match')
+
+# --- write --------------------------------------------------------
+with pd.ExcelWriter('out.xlsx', engine='xlsxwriter') as xw:
+    summary.to_excel(xw, sheet_name='Summary', index=False)
+    unmatched.head(50_000).to_excel(xw, sheet_name='Unmatched', index=False)
+```
+
+Note what is written: a **summary** and an **exception list**. Not 500,000 raw rows. That is the actual
+deliverable, and it is why the xlsx stays small and fast for the person reading it.
+
+If you genuinely must write 500k rows, `xlsxwriter` with constant memory:
+
+```python
+with pd.ExcelWriter('big.xlsx', engine='xlsxwriter',
+                    engine_kwargs={'options': {'constant_memory': True}}) as xw:
+    big.to_excel(xw, index=False)
+```
+
+`constant_memory` streams rows instead of holding the workbook in RAM. It requires writing rows in
+order and disables some formatting, which is a fair trade.
+
+## When Excel still wins
+
+Do not overcorrect. Excel is better when:
+
+- **The output is a discussion.** Someone will annotate cells, add a row, change an assumption,
+  screenshot it. pandas cannot do that.
+- **Data is under ~50,000 rows** and the joins are simple. Power Query does this in the UI, with no
+  environment at all.
+- **The logic must be auditable by a non-developer.** A `VLOOKUP` in a cell is visible to a partner. A
+  Python script is not.
+- **The client will maintain it.** They will maintain Excel. They will not maintain your script.
+
+The pattern that works in practice: **Python for the volume, Excel for the conversation.** Do the heavy
+joining in a script or in Power Query, and hand over a summary workbook a partner can argue with.
+
+## The decision rule
+
+Count three things:
+
+1. **Rows** in the largest table
+2. **Lookups or matches** performed per row
+3. **How often** the whole thing reruns
+
+If `rows × lookups` exceeds roughly a few million, or the job runs more than weekly, move the transform
+out of Excel. Below that, Power Query is the right answer and Python is overkill.
+
+And regardless of the tool: **validate the join.** `validate='many_to_one'` in pandas and
+`Table.NestedJoin` + a row-count check in Power Query. Duplicate keys in a master table multiply amounts
+silently, and nothing downstream will warn you.

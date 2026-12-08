@@ -1,0 +1,168 @@
+---
+import { render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import {
+  formatDate,
+  getPublishedPosts,
+  isoDate,
+  readingTime,
+  relatedPosts,
+  tagLabel,
+} from '../../lib/posts';
+
+export async function getStaticPaths() {
+  const posts = await getPublishedPosts();
+  return posts.map((post) => ({ params: { slug: post.id }, props: { post } }));
+}
+
+const { post } = Astro.props;
+const { Content, headings } = await render(post);
+const {
+  title,
+  description,
+  date,
+  updated,
+  tags,
+  stack,
+  demo,
+} = post.data;
+
+const all = await getPublishedPosts();
+const index = all.findIndex((p) => p.id === post.id);
+const newer = index > 0 ? all[index - 1] : undefined;
+const older = index < all.length - 1 ? all[index + 1] : undefined;
+const related = await relatedPosts(post, 3);
+const mins = readingTime(post.body);
+
+const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'BlogPosting',
+  headline: title,
+  description,
+  datePublished: isoDate(date),
+  dateModified: isoDate(updated ?? date),
+  author: { '@type': 'Person', name: 'datawizibility', url: 'https://github.com/datawizibility' },
+  publisher: { '@type': 'Organization', name: 'datawizibility' },
+  keywords: tags.map(tagLabel).join(', '),
+  mainEntityOfPage: new URL(`/blog/${post.id}/`, Astro.site ?? Astro.url).href,
+};
+---
+
+<Base
+  title={title}
+  description={description}
+  type="article"
+  publishedTime={date}
+  modifiedTime={updated}
+  tags={tags.map(tagLabel)}
+  jsonLd={jsonLd}
+  article
+>
+  <div class="wrap">
+    <header class="post-header">
+      <a class="back" href="/blog">← All posts</a>
+      <h1>{title}</h1>
+      <p class="subtitle">{description}</p>
+      <div class="post-meta-line">
+        <time datetime={isoDate(date)}>{formatDate(date)}</time>
+        <span class="dot"></span>
+        <span>{mins} min read</span>
+        {updated && (
+          <>
+            <span class="dot"></span>
+            <span>Updated {formatDate(updated)}</span>
+          </>
+        )}
+        {stack.length > 0 && (
+          <>
+            <span class="dot"></span>
+            <span>{stack.join(' · ')}</span>
+          </>
+        )}
+      </div>
+    </header>
+
+    <div class="post-layout">
+      <article class="prose">
+        <Content />
+
+        <footer class="post-footer">
+          <div class="post-tags">
+            {tags.map((tag) => (
+              <a class="tag" href={`/blog/tag/${tag}/`}>{tagLabel(tag)}</a>
+            ))}
+            {stack.map((s) => <span class="tag" style="background:rgba(255,255,255,.04);color:var(--muted)">{s}</span>)}
+          </div>
+
+          {demo && (
+            <p class="notice">
+              Live artefact: <a href={demo} target="_blank" rel="noopener">{demo}</a>
+            </p>
+          )}
+
+          <div class="cta">
+            <h2>Running into this in your own books?</h2>
+            <p>
+              I build and maintain these systems for CA firms and finance teams. If you want the same
+              shape of solution — or a second pair of eyes on one that already exists — say hello.
+            </p>
+            <a class="btn btn-primary" href="/#contact">Work with me</a>
+          </div>
+
+          {(older || newer) && (
+            <nav class="prev-next" aria-label="More posts">
+              {older ? (
+                <a href={`/blog/${older.id}/`}>
+                  <span class="label">← Older</span>
+                  <span class="title">{older.data.title}</span>
+                </a>
+              ) : (
+                <span></span>
+              )}
+              {newer && (
+                <a href={`/blog/${newer.id}/`} class="next">
+                  <span class="label">Newer →</span>
+                  <span class="title">{newer.data.title}</span>
+                </a>
+              )}
+            </nav>
+          )}
+        </footer>
+      </article>
+
+      {toc.length > 1 && (
+        <aside class="toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            {toc.map((h) => (
+              <li class={`depth-${h.depth}`}>
+                <a href={`#${h.slug}`}>{h.text}</a>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )}
+    </div>
+
+    {related.length > 0 && (
+      <section class="section" style="padding-top:0">
+        <div class="section-head">
+          <h2>Related <span>· same territory</span></h2>
+        </div>
+        <div class="post-list">
+          {related.map((p) => (
+            <article class="post-row">
+              <time datetime={isoDate(p.data.date)}>{formatDate(p.data.date)}</time>
+              <div>
+                <h3><a href={`/blog/${p.id}/`}>{p.data.title}</a></h3>
+                <p>{p.data.description}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    )}
+  </div>
+</Base>

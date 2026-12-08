@@ -1,0 +1,105 @@
+---
+title: 'SEBI DRHP Daily: a standing agent for new filings'
+description: 'A daily monitor for new Draft Red Herring Prospectuses — what to watch, how to avoid getting blocked, and why the scoring has to be explainable.'
+date: 2026-10-22
+tags: ['python', 'ai', 'build-log']
+stack: ['Python', 'Web automation', 'LLM scoring']
+project: 'sebi-drhp-daily'
+demo: 'https://github.com/datawizibility/drhp-daily'
+---
+
+An IPO pipeline is a research problem disguised as a monitoring problem. New DRHPs are published
+continuously, each one carrying the financials, the objects of the issue, the risk factors and the
+related-party structure of a company that is about to become public. Miss a filing for a week and the
+pricing has already moved.
+
+Doing this manually means checking a website every morning and reading a 300-page document for four
+numbers. That is exactly the shape of work worth automating.
+
+## What the agent actually does
+
+Not "summarises the DRHP". The useful loop is narrower:
+
+1. **Detect** new filings since the last run.
+2. **Fetch** the document and extract structured fields.
+3. **Score** against a fixed rubric.
+4. **Store** the result so the database gets more valuable every day.
+5. **Notify** only when something clears a threshold.
+
+Step 4 is the part people skip. A monitoring tool that forgets yesterday is a newsletter. A monitoring
+tool that remembers is an intelligence asset — you can compare this quarter's filing quality against
+last year's, and that comparison is not something you can buy.
+
+## Extraction before scoring
+
+The temptation is to hand the whole PDF to a model and ask for a verdict. That produces a confident
+paragraph with invented numbers.
+
+The working design puts **deterministic parsing first** for anything that has a known location:
+
+- issue size, price band, lot size — from the cover page
+- objects of the issue — from the dedicated section
+- financial summary — from the restated financials table
+- promoter and related-party names — from the shareholding pattern
+
+A model is then used for the genuinely unstructured parts: what the objects of the issue actually
+imply, whether the risk factors are boilerplate or specific, and how the business description compares
+to peers.
+
+Every extracted number keeps its **page reference**. If the score says revenue grew 40%, the citation
+says page 187. This is the same rule that makes LedgerGPT defensible: the model may interpret, but it
+does not originate a number.
+
+## Scoring
+
+The rubric is deliberately boring and published:
+
+| Dimension | What it looks at |
+| --- | --- |
+| Scale | issue size and revenue base |
+| Profitability | restated PAT trend, not projected |
+| Quality of objects | capex vs repayment vs working capital |
+| Promoter track record | prior listings, pledged holdings |
+| Risk specificity | boilerplate vs company-specific disclosures |
+
+Each dimension produces a component score with a one-line rationale. The total is a weighted sum, and
+the weights are visible in config. If a score looks wrong, you can trace it to a dimension and a page.
+
+## Not getting blocked
+
+Public financial disclosure sites are not hostile, but they are also not built for automated polling.
+The rules that kept this running for months:
+
+- **Poll once a day, at an off-peak hour.** Not every fifteen minutes because you can.
+- **Cache aggressively.** Fetch a document once, hash it, never fetch it again.
+- **Identify honestly.** A descriptive user agent and a contact path.
+- **Respect the listing page.** Discover documents by parsing the index, not by enumerating IDs.
+- **Fail loudly, retry slowly.** Exponential backoff, and a heartbeat alert if a run produces zero
+  items on a day that should have had some.
+
+That last one is the most important and the least likely to be built. **Zero results is the most
+common silent failure** in any scraper: the selector changed, the page layout moved, and the agent now
+cheerfully reports "no new filings" every day forever.
+
+## What broke
+
+**Selector drift.** The index page structure changed twice in a year. Both times the symptom was "no
+updates", not an error. Fix: assert that the index page yields *some* rows, and treat an empty list as
+a failure, not a success.
+
+**PDF text layer gaps.** A few filings are scanned images. Those route to an OCR path and get flagged
+as lower confidence rather than silently scored on partial text.
+
+**Scoring drift.** Early on, a prompt edit changed the distribution of scores without anyone noticing.
+Now the rubric is versioned, and every stored score records the rubric version that produced it.
+
+## Why this generalises
+
+The same loop — *detect, extract, cite, score, remember* — is what a lot of "AI agent" work in finance
+actually needs. Correspondence triage. Tender monitoring. Regulatory circular tracking. Vendor
+due-diligence changes.
+
+The interesting engineering is never the model call. It is the citation, the idempotency, the
+empty-result assertion, and the fact that the database remembers.
+
+Source: [datawizibility/drhp-daily](https://github.com/datawizibility/drhp-daily)

@@ -1,0 +1,29 @@
+---
+import { formatDate, readingTime, tagLabel, type Post } from '../lib/posts';
+
+interface Props {
+  post: Post;
+  showDate?: boolean;
+}
+
+const { post, showDate = true } = Astro.props;
+const { title, description, date, tags } = post.data;
+const mins = readingTime(post.body);
+---
+
+<article class="post-row">
+  {showDate && <time datetime={date.toISOString()}>{formatDate(date)}</time>}
+  <div>
+    <h3><a href={`/blog/${post.id}/`}>{title}</a></h3>
+    <p>{description}</p>
+    <div class="row-meta">
+      <span>{mins} min read</span>
+      {tags.slice(0, 3).map((tag) => (
+        <>
+          <span class="dot" style="width:3px;height:3px;border-radius:50%;background:rgba(255,255,255,.18)"></span>
+          <a class="tag" href={`/blog/tag/${tag}/`}>{tagLabel(tag)}</a>
+        </>
+      ))}
+    </div>
+  </div>
+</article>

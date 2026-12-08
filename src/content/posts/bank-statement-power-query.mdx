@@ -1,0 +1,231 @@
+---
+title: 'Bank statements from hell: one Power Query function for SBI and ICICI'
+description: 'Repeated headers, footer totals, DD/MM/YYYY, DR/CR suffixes and one-sided amount columns. Normalise to five columns once, then reuse everything.'
+date: 2026-12-01
+tags: ['power-query', 'recipe', 'excel', 'python']
+stack: ['Power Query', 'Excel']
+featured: true
+---
+
+The bank statement is the most consistently hostile input in Indian finance automation. Not because
+banks are careless, but because there is no reason for them to be consistent:
+
+- **SBI** — a single amount column with a `DR`/`CR` suffix, `DD/MM/YYYY` dates, a header repeated every
+  page, and totals in the footer that parse as a transaction.
+- **ICICI** — separate `Withdrawal Amt.` and `Deposit Amt.` columns, `DD-MM-YYYY`, and a preamble of
+  eight rows about the account holder before anything useful starts.
+- **HDFC** — further variations, plus `Net Banking` narrations that run to 200 characters of noise.
+
+The mistake is writing a separate query per bank. Within a quarter you have six queries and twelve
+places to fix a date bug.
+
+The pattern that holds up: **one canonical schema, many adapters, one pipeline.**
+
+## Canonical schema
+
+Everything becomes these five columns, and nothing else:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `Date` | date | value date, not posting date |
+| `Narration` | text | cleaned description |
+| `Debit` | number | money out, positive |
+| `Credit` | number | money in, positive |
+| `Balance` | number | running balance as printed on the statement |
+
+Debit and credit stay **positive and separate** in the canonical form. Signing happens once, at the end,
+so every downstream formula has a single signed `Amount` and there is never a debate about whether a
+number is already negative.
+
+## The adapter: SBI-style
+
+The hardest part is not the parsing. It is finding the header, because it moves.
+
+```m
+// Find the first row containing a keyword, so a preamble of any length is fine
+FindHeader = (t as table, keyword as text) as number =>
+    let
+        rows = Table.ToRows(t),
+        hits = List.Transform(rows, (r) =>
+            List.AnyTrue(List.Transform(r, (c) =>
+                c <> null and Text.Contains(Text.Upper(Text.From(c)), keyword)))),
+        pos = List.PositionOf(hits, true)
+    in
+        pos,
+
+Source  = Csv.Document(File.Contents(path), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+hdr     = FindHeader(Source, "BALANCE"),
+Raw     = Table.Skip(Source, hdr),
+Header  = Table.PromoteHeaders(Raw, [PromoteAllScalars = true]),
+Data    = Table.Skip(Header, 1)
+```
+
+`hdr = -1` means the keyword was not found, which means the file layout changed. Fail loudly:
+
+```m
+    Guarded = if hdr < 0
+        then error Error.Record("HeaderNotFound", "No 'Balance' header in this file", path)
+        else Data,
+```
+
+Now the date. Never let Power Query infer it — `04/11/2026` is 4 November everywhere except the United
+States, and locale inference will eventually hand you April 11th.
+
+```m
+ParseDate = (v as any) as nullable date =>
+    let
+        s  = if v = null then null else Text.Trim(Text.From(v)),
+        d1 = try Date.FromText(s, [Format = "dd/MM/yyyy"]) otherwise null,
+        d2 = if d1 <> null then d1 else (try Date.FromText(s, [Format = "dd-MM-yyyy"]) otherwise null),
+        d3 = if d2 <> null then d2 else (try Date.FromText(s, [Format = "dd/MM/yy"]) otherwise null),
+        d4 = if d3 <> null then d3 else (try Date.FromText(s, [Format = "yyyy-MM-dd"]) otherwise null)
+    in
+        d4
+```
+
+And the `DR`/`CR` suffix:
+
+```m
+ParseDrCr = (v as any) as nullable number =>
+    let
+        s      = if v = null then null else Text.Upper(Text.Trim(Text.From(v))),
+        isDr   = s <> null and Text.EndsWith(s, "DR"),
+        digits = if s = null then null else Text.Select(s, {"0".."9", ".", "-"}),
+        n      = if digits = null or digits = "" then null
+                 else (try Number.FromText(digits) otherwise null)
+    in
+        if n = null then null else if isDr then -n else n
+```
+
+`Text.Select` is doing the heavy lifting: `"1,234.00 DR"` becomes `"1234.00"`.
+
+Then the row filter. This is where the footer totals die:
+
+```m
+    // Keep only rows whose first column parses as a date.
+    // Kills the repeated header, the "Closing Balance" footer, and the legal disclaimer.
+    Kept = Table.SelectRows(Header, each ParseDate([Column1]) <> null),
+```
+
+For the two-column variant (ICICI), nothing above changes except the sign step.
+
+## The shared tail
+
+Now that everything is canonical, one pipeline serves every bank:
+
+```m
+    Canonical = Table.TransformColumnTypes(Kept, {
+        {"Date", type date}, {"Narration", type text},
+        {"Debit", type number}, {"Credit", type number}, {"Balance", type number}
+    }),
+
+    // 1. one signed amount, computed once
+    Signed = Table.AddColumn(Canonical, "Amount", each
+        (if [Credit] = null then 0 else [Credit]) -
+        (if [Debit]  = null then 0 else [Debit]), type number),
+
+    // 2. deterministic order — statement order is page order, not date order
+    Sorted = Table.Sort(Signed, {{"Date", Order.Ascending}, {"Narration", Order.Ascending}}),
+
+    // 3. running total in one pass
+    Amounts = Sorted[Amount],
+    Running = List.Skip(List.Accumulate(
+        Amounts,
+        {0},
+        (state, current) => state & {List.Last(state) + current}
+    )),
+    WithRunning = Table.FromColumns(
+        Table.ToColumns(Sorted) & {Running},
+        Table.ColumnNames(Sorted) & {"CalcBalance"}
+    )
+```
+
+## The control that makes this trustworthy
+
+Here is the useful trick. The calculated running balance will **not** equal the statement balance,
+because the statement starts with an opening balance you have not included. It should differ by
+**exactly one constant** — the opening balance.
+
+So the test is not "calc equals stated". It is: **all deltas are identical.**
+
+```m
+    Delta = Table.AddColumn(WithRunning, "delta", each
+        (if [Balance] = null then 0 else [Balance]) - [CalcBalance], type number),
+
+    // one distinct value = no missing row, no duplicated row, no sign error
+    DeltaCount = List.Count(List.Distinct(Delta[delta]))
+```
+
+If `DeltaCount > 1`, a row is missing. If the delta jumps at one specific date, look at that date.
+
+This is the single control I would keep if I could keep only one. It catches:
+
+- a dropped row (the delta shifts by that amount and never comes back)
+- a duplicated row
+- a sign error on one transaction
+- a filter that removed something it should not have
+
+Nobody asks how you know the statement is complete. This is how you know.
+
+## Merging twelve months of files
+
+Once the adapter is a function (`fnBankStatement`), the folder pattern is five lines:
+
+```m
+    FolderPath = Excel.CurrentWorkbook(){[Name="Config"]}[Content]{0}[FolderPath],
+    Files = Folder.Files(FolderPath),
+    CsvOnly = Table.SelectRows(Files, each
+        Text.EndsWith([Extension], ".csv", Comparer.OrdinalIgnoreCase)),
+    Parsed  = Table.AddColumn(CsvOnly, "Table", each fnBankStatement([Content])),
+    Combined = Table.Combine(Parsed[Table]),
+    Deduped = Table.Distinct(Combined, {"Date", "Narration", "Amount", "Balance"})
+```
+
+Two notes:
+
+- **The dedupe key is not decorative.** Overlapping statements — a March file that includes 1 April —
+  are normal. Dedupe on the full tuple, not on date alone.
+- **Do not point `Folder.Files` at a folder that also contains the workbook.** You will get a
+  self-reference error that is confusing to diagnose.
+
+## Common excel exports, cleaned
+
+Excel-exported statements carry two extra traps that CSV exports do not:
+
+1. **Merged cells and blank date continuations.** When the date is only on the first of five rows,
+   forward-fill before filtering:
+   ```m
+   Filled = Table.FillDown(Source, {"Date"})
+   ```
+2. **Formatted numbers as text.** `1,234.00` with a trailing space is text, and `type number` will turn
+   it into `null` rather than an error. Always count how many rows became null after a type change — if
+   it is more than a handful, your parse is wrong, not your data.
+
+## Categorisation belongs after normalisation
+
+Resist the urge to categorise inside the adapter. Category rules change monthly; statement layouts
+change yearly. Keep them in separate layers:
+
+```m
+    Rules = Excel.CurrentWorkbook(){[Name="Rules"]}[Content],
+
+    Categorised = Table.AddColumn(Deduped, "Category", each
+        let
+            narration = Text.Upper([Narration] ?? ""),
+            match = Table.SelectRows(Rules, (r) =>
+                Text.Contains(narration, Text.Upper(r[Pattern])))
+        in
+            if Table.IsEmpty(match) then "Unclassified" else match{0}[Category], type text)
+```
+
+`Table.SelectRows` per row is fine at statement volume (a few thousand rows) and it lets the accounts
+team own the rules. If a client hands you a lakh of rows, swap it for a merge on a normalised key —
+same as the [folding advice](/blog/power-query-performance-folding/).
+
+## The rule
+
+> Normalise to one schema first. Then every feature — running balance, dedupe, categorisation, ageing,
+  the 13-week cash flow — is written once and works for every bank you will ever onboard.
+
+The adapters are cheap and disposable. The canonical schema and the delta control are the parts that
+earn their keep.

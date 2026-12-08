@@ -1,0 +1,87 @@
+---
+title: 'The rest of the Apps Script shelf'
+description: 'Legal case tracking, field-force reporting, gold rate feeds, timesheets-to-billing and a manufacturing control tower — five small production systems and what they had in common.'
+date: 2026-10-08
+tags: ['apps-script', 'sheets', 'build-log']
+stack: ['Google Apps Script', 'Google Sheets', 'Google Workspace']
+project: 'other-appscript'
+---
+
+Not every system deserves its own write-up, but they share a pattern worth documenting: a sheet, a
+trigger, and one piece of work removed from somebody's week.
+
+## Legal case tracker
+
+**Problem.** A litigation practice tracked hearings in a sheet with a date column and no alerting. A
+missed hearing is a professional-negligence event, not an inconvenience.
+
+**Build.** Matters tab with next-hearing date, court, counsel and status. A daily job sends a 7-day and
+a 1-day reminder to the handling partner, and writes a `last_reminded` date so a re-run does not
+double-send. Order-sheet PDFs filed to a per-matter Drive folder with a naming convention.
+
+**What mattered.** The `last_reminded` column. Without it, every retry is a duplicate email to a
+partner who is about to walk into court.
+
+## Field-force tracker
+
+**Problem.** A distribution business needed daily visit reporting from a field team that would not
+install an app but would fill a Google Form.
+
+**Build.** Form → sheet, one row per visit. A nightly job rolls visits into per-territory coverage and
+flags outlets not visited in the expected cycle. Weekly summary email to the sales head.
+
+**What mattered.** Making the form work on a low-end phone with poor connectivity. Anything that
+needed a fast connection was abandoned in week two.
+
+## Gold rate tracker
+
+**Problem.** A jeweller quoted from a rate that somebody checked by hand each morning, and the quote
+was stale by the afternoon.
+
+**Build.** Timed fetch of the reference rate, stored as a time series, with the sheet reading the
+latest value and a configurable markup. Price history stays for reconciliation against invoiced rates.
+
+**What mattered.** Never letting a failed fetch silently keep yesterday's rate as today's. The sheet
+shows the *as-of timestamp*, always, and turns red if it is more than a few hours old.
+
+## Timesheets to billing
+
+**Problem.** A professional services firm rebuilt monthly invoices from timesheets by hand. Two days
+of work, every month, with predictable errors.
+
+**Build.** Timesheet rows → rate card lookup by grade and client → draft invoice lines in a
+per-client tab → PDF generation → email to the partner for approval before sending.
+
+**What mattered.** The approval gate. Auto-sending an invoice with a rate-card lookup error is worse
+than a manual process, because the client sees it. Draft, review, then send.
+
+## Manufacturing control tower
+
+**Problem.** Production visibility lived in three spreadsheets owned by three people, reconciled in a
+weekly meeting.
+
+**Build.** A single operations dashboard: order book, WIP by stage, dispatch status, and delay reasons
+as a controlled vocabulary rather than free text.
+
+**What mattered.** Controlled vocabulary. "Delay reason" free text produces forty spellings of "raw
+material shortage" and zero insight. A dropdown produces a Pareto chart.
+
+## The common shape
+
+Five different domains, one architecture:
+
+1. **A sheet is the database.** It is what the client can inspect, back up and argue with.
+2. **A trigger is the engine.** Time-driven for anything periodic; on-edit only for interactive work.
+3. **One notification per event, with a stamp.** Idempotency is the whole ballgame.
+4. **Config in a tab.** Recipients, thresholds and rates change; the code should not have to.
+5. **A visible as-of timestamp.** It is the cheapest possible trust mechanism.
+
+## The common failure
+
+Every one of these initially lacked a **kill switch**. When a job misbehaves at 9 a.m. and the person
+who built it is unreachable, the only remedy is to find the trigger and delete it — which requires
+knowing where it lives.
+
+Now every build has a `Config` cell that disables outgoing mail, and a documented "how to stop this"
+line in the header comment. It costs ten minutes and it is the difference between a bad morning and a
+bad week.

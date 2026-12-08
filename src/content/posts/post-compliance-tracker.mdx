@@ -1,0 +1,95 @@
+---
+title: 'Building the Indian Compliance Tracker (v17)'
+description: 'From scattered sheets and manual reminders to a multi-location, multi-GSTIN system that creates tasks, Drive folders and daily digests — and the trigger problem that nearly killed it.'
+date: 2026-11-18
+tags: ['apps-script', 'gst', 'sheets']
+stack: ['Google Apps Script', 'Google Sheets', 'Google Drive']
+project: 'compliance-tracker'
+featured: true
+---
+
+Indian companies — especially multi-location, multi-GSTIN groups — do not struggle to *know* their
+compliance obligations. They struggle to keep them in one place. GSTR-1, GSTR-3B, professional tax,
+labour law filings, TDS returns: each obligation lives with a different person, in a different sheet,
+with a different reminder system, which is usually somebody's memory.
+
+The penalty for a missed date is real money. The cost of chasing dates every week is real hours.
+
+## What the system had to do
+
+The requirements were plain, and none of them were "build a dashboard":
+
+- Track obligations across **multiple locations and multiple GSTINs**, in one view
+- **Roll recurring tasks forward** instead of recreating them every month
+- Create a **Drive folder and evidence repository** the moment a task is marked Filed
+- Send a **daily digest** to the people who actually file things
+- Run entirely inside **Google Workspace** — no new software, no installs, no vendor approval
+
+That last constraint is what made the whole build possible and painful at the same time. A CA firm
+will not adopt a tool that needs an IT ticket. A spreadsheet they already own, they will use
+tomorrow morning.
+
+## What we tried
+
+The tracker went through roughly nineteen iterations. Early versions were task lists with a due-date
+column and conditional formatting — genuinely useful, and genuinely abandoned within a quarter,
+because nothing forced anyone to look at them.
+
+Later versions added the pieces that made it stick: multi-location support, a dashboard, a
+`Script_Source` sheet so the code could be re-installed into a copy, and a web-app style submission
+form for staff who should never open the script editor.
+
+### The three things that broke
+
+**1. Bound scripts do not travel.** Copy a spreadsheet by download-and-reupload — or duplicate it the
+wrong way — and the Apps Script container is gone. Every user is left with a tracker that looks
+correct and does nothing. This is the single most common way a working system dies in the field.
+
+**2. Time-driven triggers multiply.** Each duplicated file carried its own `onOpen` / daily trigger.
+A dozen copies meant a dozen digest emails, then a dozen more after the next round of copies. The
+firm's inbox filled with near-identical compliance alerts, which is a fast way to get filtered to
+spam — by the same people who needed to read them.
+
+**3. Drive folder creation inside a status change.** Creating a folder tree and updating a status cell
+in the same edit handler made the sheet feel broken. Users would change a dropdown and wait.
+
+## What v17 does
+
+v17 became the recommended production version. Concretely:
+
+- **Multi-location / multi-GSTIN architecture.** One register, a location column, and filtered views
+  per entity rather than one sheet per company.
+- **Automatic roll-forward of recurring tasks.** Monthly and quarterly obligations regenerate for the
+  next period with the evidence fields cleared but the assignment intact.
+- **Drive folder creation on "Filed".** Status change → folder created from a naming convention →
+  link written back to the row, so the audit trail lives next to the task.
+- **`Script_Source` sheet.** The full Apps Script lives inside the workbook as text. A new copy can be
+  re-installed from the sheet itself, which solves the "bound script disappeared" problem without
+  needing a deployment pipeline.
+- **Daily compliance alerts.** One digest per firm, not per file, with the trigger owned by a single
+  master file.
+- **Dashboard instructions** written for staff, not developers.
+
+We also cleaned the Drive: dozens of older versions archived, the last few kept, and the exact
+procedure for removing runaway triggers documented — because the next person to copy this file will
+not read the code.
+
+## Lessons
+
+Production Apps Script for compliance work is mostly **operations, not code**. Three things matter
+more than any feature:
+
+1. **Version control outside the sheet.** The Apps Script editor is not a repository. Keep the source
+   somewhere you can diff.
+2. **Trigger hygiene is a feature.** One owner per trigger, a documented list of what should exist, and
+   a way to audit it. Otherwise the system's failure mode is *too much email*.
+3. **A documented install path.** If a new joiner cannot stand the system up from the documentation,
+   it is not finished — it is just currently working.
+
+The `Script_Source` pattern is the one idea I would carry into every future sheet-based build. It turns
+the workbook into its own installer.
+
+## Artifacts
+
+- Live sheet: [Indian_Compliance_Tracker_v17](https://docs.google.com/spreadsheets/d/15oMJsGafKlJnB51FCAYAs0b-4JCpWyF-6JRxdeA9cHc)
+- Code and HTML notes: [Compliance Code & HTML](https://docs.google.com/document/d/1hVJVKB2W541pXob29mNLuZ0dSuT544gOYiSZJvSrNEA)

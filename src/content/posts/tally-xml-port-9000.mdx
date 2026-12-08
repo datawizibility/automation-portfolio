@@ -1,0 +1,194 @@
+---
+title: 'Tally on port 9000: a working Python client'
+description: 'Tally Prime already speaks HTTP. Here is how to pull a Trial Balance or a custom voucher collection out of it with thirty lines of Python, and the five things that will break first.'
+date: 2026-12-03
+tags: ['recipe', 'tally', 'python']
+stack: ['Python', 'Tally XML', 'HTTP']
+featured: true
+---
+
+The most common misconception about Tally integration is that you need ODBC, a connector licence, or a
+third-party tool. You do not. Tally Prime runs an HTTP server that accepts XML and returns XML, on
+**port 9000 by default**.
+
+If you can `POST` a string, you can read the ledger.
+
+## Confirm it is listening
+
+With Tally open and a company loaded:
+
+```bash
+curl -s -o NUL -w "%{http_code}" http://localhost:9000
+```
+
+A response (even an error envelope) means the listener is up. A connection refusal means one of: Tally
+is closed, the port was changed in **F1 → Settings → Connectivity**, or a firewall is blocking it.
+
+## The envelope
+
+Every request is an `<ENVELOPE>` with a `HEADER` declaring the request type and a `BODY` carrying the
+payload.
+
+```xml
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>List of Accounts</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>
+```
+
+`$$SysName:XML` is not optional. Without it you get a rendered text report, which is far harder to
+parse than an XML envelope.
+
+## Pulling a Trial Balance
+
+`Trial Balance` is a built-in report name, and it takes date filters:
+
+```python
+import requests
+
+URL = "http://localhost:9000"
+
+TRIAL_BALANCE = """<ENVELOPE>
+  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Trial Balance</REPORTNAME>
+        <STATICVARIABLES>
+          <SVFROMDATE>20260401</SVFROMDATE>
+          <SVTODATE>20261231</SVTODATE>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+
+
+def tidy_response(xml: bytes) -> bytes:
+    """Tally has been known to emit stray bytes before the root element."""
+    start = xml.find(b"<ENVELOPE>")
+    end = xml.rfind(b"</ENVELOPE>")
+    return xml[start:end + len(b"</ENVELOPE>")] if start != -1 else xml
+
+
+def fetch(xml_body: str, timeout: int = 120) -> bytes:
+    response = requests.post(
+        URL,
+        data=xml_body.encode("utf-8"),
+        headers={"Content-Type": "text/xml; charset=utf-8"},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    return tidy_response(response.content)
+
+
+if __name__ == "__main__":
+    raw = fetch(TRIAL_BALANCE)
+    open("trial_balance.xml", "wb").write(raw)
+```
+
+Two details that matter:
+
+- **Dates are `YYYYMMDD` strings**, not ISO dates. `SVFROMDATE` / `SVTODATE` are what Tally filters on.
+- **Timeout generously.** A large Trial Balance can take 30–90 seconds on a busy machine. The default
+  `requests` timeout of "forever" is worse, because a hung Tally will hang your job.
+
+## When you need a shape Tally does not offer
+
+Built-in reports are fixed. For anything else — vouchers with specific fields, ledgers with balances,
+stock items — define a **TDL collection** inside the same envelope and fetch only what you need.
+
+```xml
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVFROMDATE>20260401</SVFROMDATE>
+          <SVTODATE>20261231</SVTODATE>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        </STATICVARIABLES>
+        <TDL>
+          <TDLMESSAGE>
+            <COLLECTION NAME="MyVouchers" ISMODIFY="No">
+              <TYPE>Voucher</TYPE>
+              <FETCH>DATE,VOUCHERTYPENAME,VOUCHERNUMBER,PARTYLEDGERNAME,AMOUNT</FETCH>
+            </COLLECTION>
+          </TDLMESSAGE>
+        </TDL>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>
+```
+
+`FETCH` is the field list. This is where discipline pays: fetching twenty fields for 40,000 vouchers
+produces tens of megabytes of XML that Python then spends seconds discarding. Fetch five.
+
+## Parsing without fighting namespaces
+
+Tally's XML is flat and namespace-free in practice, which makes `xml.etree` pleasant:
+
+```python
+import xml.etree.ElementTree as ET
+
+def parse_collection(path: str) -> list[dict]:
+    root = ET.parse(path).getroot()
+    rows = []
+    for voucher in root.iter("VOUCHER"):
+        rows.append({
+            "date": voucher.findtext("DATE"),
+            "type": voucher.findtext("VOUCHERTYPENAME"),
+            "number": voucher.findtext("VOUCHERNUMBER"),
+            "party": voucher.findtext("PARTYLEDGERNAME"),
+            "amount": voucher.findtext("AMOUNT"),
+        })
+    return rows
+```
+
+If a field is missing, `findtext` returns `None` — never assume every voucher has a party name; journal
+entries will surprise you.
+
+## The five things that break first
+
+1. **Port and firewall.** `localhost:9000` is reachable from the Tally machine only. A dashboard hosted
+   elsewhere cannot call it. Collect on the Tally machine, write to a store, serve the dashboard from
+   the store.
+2. **Encoding.** `&` in ledger names, the ₹ symbol, and non-breaking spaces from Excel copy-paste all
+   arrive oddly. Normalise at the boundary, once.
+3. **Which company is loaded.** Tally answers for the *currently selected* company. Multi-company
+   groups need either a company switch or per-company queries with `SVCURRENTCOMPANY`.
+4. **Trailing junk.** Some builds emit bytes after `</ENVELOPE>` or before `<ENVELOPE>`. Slice to the
+   envelope before parsing, as in `tidy_response` above.
+5. **Silent emptiness.** A wrong report name returns a well-formed envelope with nothing useful inside.
+   Assert that you got rows, and treat zero rows as a failure on a date range that must have activity.
+
+## Never post this to the internet
+
+The Tally HTTP endpoint has no authentication. It is designed for a LAN. Exposing port 9000 to the
+internet — or port-forwarding it so a hosted dashboard can reach it — hands anyone on the network a
+read and write interface to your books.
+
+The safe shape is boring: a collector process on the Tally machine (or its LAN), pull on a schedule,
+push to a database, and let everything else read the database. That is how TallyForge is wired, and it
+is the only shape I would sign off on.
+
+## Related
+
+If you are deciding between this and the ODBC route, the trade is: ODBC is faster for ad-hoc SQL-shaped
+questions but needs the Tally ODBC driver on every machine that queries. HTTP/XML needs nothing but a
+`POST`, tolerates any Tally version, and is easier to run on a schedule.
