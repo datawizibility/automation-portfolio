@@ -1,0 +1,240 @@
+---
+title: 'Why your onEdit fires twice'
+description: 'A client edited one cell and got two rows in the audit log. onEdit is two different mechanisms sharing one name — here are the four causes, the 60-second audit, and the guard that fixes all of them.'
+date: 2026-12-09
+tags: ['apps-script', 'failure-modes', 'sheets']
+stack: ['Google Apps Script', 'Google Sheets']
+project: 'taskflow'
+---
+
+A support message that arrives about once a quarter, in roughly these words:
+
+> "I changed the status to Filed and it created the folder twice. Also the audit log has the row in there two times."
+
+Nothing is broken. The code is doing exactly what it was told. **It is being told twice.**
+
+`onEdit` is the most-used trigger in Apps Script and the least understood, because the name refers to two
+completely different mechanisms that happen to share a function signature. Once you know that, every
+duplicate-edit bug becomes findable in about a minute.
+
+## One name, two mechanisms
+
+| | Simple trigger | Installable trigger |
+| --- | --- | --- |
+| How it exists | Automatically, because the function is named `onEdit` | You create it explicitly with `ScriptApp` |
+| Runs as | The user who made the edit | The user who created the trigger |
+| Permissions | Restricted; anything needing a grant fails | Full, as the owner |
+| Time limit | 30 seconds | 6 minutes |
+| Shows in `getProjectTriggers()` | **No** | Yes |
+
+That last row is the whole problem. An installable `onEdit` trigger appears in the list. The simple one
+does not, because it is not a trigger object — it is an implicit behaviour of the name.
+
+So the situation that produces duplicates is this:
+
+1. Someone (often you, six months ago) writes `function onEdit(e)`.
+2. Later, someone needs `onEdit` to send an email or touch Drive — which a simple trigger may not be
+   allowed to do — so they run an install function that attaches an **installable** trigger to
+   `onEdit`.
+3. Now both exist. Every edit runs the handler twice.
+
+The install function is usually the culprit, because it looks like the responsible thing to do:
+
+```javascript
+// The line that creates the second runner
+ScriptApp.newTrigger('onEdit').forSpreadsheet(ss).onEdit().create();
+```
+
+The function name was already a trigger. This adds a second one on top.
+
+## The four causes, in order of frequency
+
+### 1. Both mechanisms are attached
+
+Exactly as above. The tell: `getProjectTriggers()` shows a handler called `onEdit`.
+
+### 2. The install function ran more than once
+
+Triggers are not idempotent. Calling `install()` twice creates two triggers. Calling it on every
+`onOpen` creates a new one every time somebody opens the file, and the count grows quietly until the file
+is unusable.
+
+```javascript
+// Wrong: runs on every open, adds a trigger each time
+function onOpen() {
+  ScriptApp.newTrigger('onEdit').forSpreadsheet(SpreadsheetApp.getActive()).onEdit().create();
+}
+```
+
+Apps Script caps you at 20 triggers per script per user. Reach that and trigger creation starts failing,
+usually at the worst possible moment.
+
+### 3. The script exists in two places
+
+Copy a spreadsheet, and a bound script usually comes with it. If the original is still live and the copy
+is being edited, both files run their own `onEdit` against their own data — which is fine until they write
+to the **same** Drive folder, or the same external sheet, or the same email inbox. Then you get two of
+everything, from two files that both look correct.
+
+This is the same failure I described in [duplicate compliance digests](/blog/apps-script-trigger-hygiene/),
+and it is more common than a code bug.
+
+### 4. One edit, many cells
+
+Paste ten rows into a watched column and `onEdit` fires **once**, with `e.range` covering ten rows.
+If your handler assumes one row, one of two things happens:
+
+- it processes only the first row and silently drops nine — a bug that hides for months; or
+- it loops over the range and writes once per row, and now you have ten writes that each look like an
+  event in the log
+
+Also worth knowing: `e.oldValue` is only populated for a **single-cell** edit. On a paste it is
+`undefined`. Any handler that branches on `e.oldValue` will behave differently on paste than on typing,
+which reads like "it fired twice" when it is really "it fired differently".
+
+## The 60-second audit
+
+Run this in the script editor. It tells you whether you have an installable `onEdit`, and how many.
+
+```javascript
+function auditOnEdit() {
+  const triggers = ScriptApp.getProjectTriggers();
+
+  const rows = triggers.map(t => [
+    t.getHandlerFunction(),
+    t.getEventType().toString(),
+    t.getTriggerSource().toString(),
+    t.getUniqueId(),
+  ].join('  |  '));
+
+  console.log(rows.length ? rows.join('\n') : 'No installable triggers.');
+
+  const installable = triggers.filter(t => t.getHandlerFunction() === 'onEdit');
+  if (installable.length) {
+    console.log(
+      `\n${installable.length} installable onEdit trigger(s) found.` +
+      '\nIf the function is also literally named onEdit, every edit runs it twice.'
+    );
+  }
+}
+```
+
+Interpretation:
+
+| Output | Meaning |
+| --- | --- |
+| "No installable triggers." | Only the simple trigger runs. Duplicates come from cause 3 or 4 |
+| One `onEdit` row | You have both. Delete the installable one, or rename the handler |
+| Two or more `onEdit` rows | The install function ran repeatedly. Delete all, then install once |
+
+## The fix: one mechanism, one guard
+
+Two decisions, both boring.
+
+**Decision 1 — pick one runner.** If the handler only needs to read and write the same spreadsheet,
+keep the simple trigger and delete every installable `onEdit`. If it needs Gmail, Drive, `UrlFetchApp`, or
+another file, keep the installable trigger and **rename the function** so the simple trigger cannot also
+attach:
+
+```javascript
+// Name it anything except onEdit. Simple triggers key off the exact name.
+function handleStatusEdit(e) { /* ... */ }
+
+function installOnce() {
+  const existing = ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'handleStatusEdit');
+  if (existing.length) {
+    console.log('Already installed, nothing to do.');
+    return;
+  }
+  ScriptApp.newTrigger('handleStatusEdit')
+    .forSpreadsheet(SpreadsheetApp.getActive())
+    .onEdit()
+    .create();
+}
+```
+
+Renaming is the important part. `handleStatusEdit` can never be double-attached by accident.
+
+**Decision 2 — make the handler refuse to run where it does not belong.** This one guard covers all four
+causes:
+
+```javascript
+const SHEET_NAME = 'Tasks';
+const STATUS_COL = 6;          // column F
+const FILED_ON_COL = 7;        // column G
+const LOG_SHEET = 'AuditLog';
+
+function onEdit(e) {
+  if (!e || !e.range) return;                          // called manually, not by an edit
+
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== SHEET_NAME) return;          // other sheets and the log are ignored
+  if (e.range.getNumRows() !== 1) return;              // pastes handled separately
+  if (e.range.getColumn() !== STATUS_COL) return;      // only this column owns this handler
+
+  const row = e.range.getRow();
+  if (row === 1) return;                               // header
+
+  const status = e.range.getValue();
+  if (!status) return;
+
+  sheet.getRange(row, FILED_ON_COL).setValue(new Date());
+
+  SpreadsheetApp.getActive()
+    .getSheetByName(LOG_SHEET)
+    .appendRow([new Date(), row, status]);
+}
+```
+
+Read the fifth line again: `if (sheet.getName() !== SHEET_NAME) return;`
+
+That single condition is what stops a cascade. The handler writes to `G` on the same sheet, which fires
+another edit event — with `e.range.getColumn() === 7`, which fails the column check and returns
+immediately. The `appendRow` to `AuditLog` fires a third event, which fails the sheet check.
+
+**Guards, not avoidance.** People try to prevent this by not writing back at all, which only works until
+someone adds a feature. The guard is cheap, it survives refactoring, and it makes the handler safe to
+attach to anything.
+
+## What still needs an installable trigger
+
+The simple trigger is deliberately limited. Move to an installable one — and rename the function — when
+the handler:
+
+- sends mail as the owner rather than the editor
+- writes to another spreadsheet or a Drive folder
+- calls an external API like Tally or a GST service
+- needs to run longer than 30 seconds
+- must run even when someone edits through the Sheets mobile app
+
+All of these are legitimate. The mistake is not the installable trigger. The mistake is leaving the
+function called `onEdit` while adding it.
+
+## The pre-flight checklist
+
+Before you ship any `onEdit`:
+
+```
+[ ] The function is named onEdit  OR  an installable trigger exists — never both
+[ ] installOnce() checks for an existing trigger before creating one
+[ ] The handler returns early if e is undefined
+[ ] The handler checks the sheet name before doing anything
+[ ] The handler checks the column it owns
+[ ] Multi-row edits (pastes) are handled or explicitly ignored
+[ ] Nothing in the handler branches on e.oldValue without a single-cell check
+[ ] auditOnEdit() returns zero installable triggers, or exactly one
+```
+
+Eight lines. It takes less time than reading the support message that starts with "it created the folder
+twice".
+
+## The general lesson
+
+Duplicate execution is not usually a code bug. It is a **topology** bug — two things exist where the
+author believed there was one. The same shape shows up in time-driven triggers, in copied scripts, in
+scheduled jobs that get registered twice on deploy.
+
+Which is why every automation I hand over now starts with two questions: *what creates this job*, and
+*how would I know if it existed twice?* For `onEdit`, the second question has a one-line answer, and it
+is worth putting at the top of the file.
