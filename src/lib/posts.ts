@@ -11,7 +11,8 @@ export const TAG_LABELS: Record<string, string> = {
   tally: 'Tally',
   node: 'Node.js',
   gst: 'GST & Compliance',
-  ai: 'AI Agents',
+  ai: 'AI & Agents',
+  fundamentals: 'Fundamentals',
   sheets: 'Google Sheets',
   excel: 'Excel',
   recipe: 'Recipes',
@@ -29,6 +30,12 @@ export function tagLabel(slug: string): string {
 export async function getPublishedPosts(): Promise<Post[]> {
   const posts = await getCollection('posts', ({ data }) => !data.draft);
   return posts.sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
+}
+
+/** The most recent post flagged `featured: true`, used for the "Start here" block. */
+export async function getFeaturedPost(): Promise<Post | undefined> {
+  const posts = await getPublishedPosts();
+  return posts.find((p) => p.data.featured);
 }
 
 /** ~200 wpm, rounded up, minimum 1 minute. */

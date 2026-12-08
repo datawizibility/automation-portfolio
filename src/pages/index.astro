@@ -1,7 +1,8 @@
 ---
 import Base from '../layouts/Base.astro';
 import PostRow from '../components/PostRow.astro';
-import { getPublishedPosts } from '../lib/posts';
+import StartHere from '../components/StartHere.astro';
+import { getFeaturedPost, getPublishedPosts } from '../lib/posts';
 
 // TODO: confirm this address. Taken from your local git config.
 const CONTACT_EMAIL = 'datawizibility@gmail.com';
@@ -86,7 +87,8 @@ const projects = [
 ];
 
 const posts = await getPublishedPosts();
-const latest = posts.slice(0, 4);
+const featured = await getFeaturedPost();
+const latest = posts.filter((p) => p.id !== featured?.id).slice(0, 4);
 
 const jsonLd = {
   '@context': 'https://schema.org',
@@ -119,6 +121,14 @@ const jsonLd = {
       </div>
     </div>
   </section>
+
+  {featured && (
+    <section class="section" style="padding-bottom:0">
+      <div class="wrap">
+        <StartHere post={featured} />
+      </div>
+    </section>
+  )}
 
   <section class="section" id="posts">
     <div class="wrap">

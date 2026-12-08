@@ -46,7 +46,7 @@ draft: false
 | `stack` | no | Display-only, shown in the post header |
 | `project` | no | Slug of the related project |
 | `demo` | no | External URL; renders as a "Live artefact" line |
-| `featured` | no | Reserved for future use on the home page |
+| `featured` | no | Marks the single "Start here" post shown above the lists on `/` and `/blog`. Set it on **one** post only |
 | `draft` | no | `true` hides it from lists, RSS and the build |
 
 ### Tag slugs

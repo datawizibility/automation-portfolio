@@ -1,0 +1,230 @@
+---
+title: 'Automation, AI and AI agents: a field guide for finance teams'
+description: 'Four different things get sold as "AI". Here is what separates a rule, a learned model, an LLM and an agent — and why finance work usually needs the boring one at the core.'
+date: 2026-12-08
+tags: ['ai', 'fundamentals']
+stack: ['Concepts']
+featured: true
+---
+
+Every few weeks someone asks me the same question, in almost the same words:
+
+> "Can we put AI on this?"
+
+It is the wrong first question, and it usually arrives after a vendor demo where an agent booked a
+flight and everybody clapped. The reason it is the wrong question is that **"AI" is now four different
+things wearing one coat**, and three of them will make a finance process worse.
+
+So before any of the tooling on this site makes sense: what are these things actually, and what does each
+one cost you?
+
+## The four things
+
+### 1. Automation — a rule
+
+You state it, a machine follows it.
+
+```
+if status = "Filed" then create folder named <client>_<period>
+```
+
+Same input, same output, forever. No training data, no model, no probability.
+
+The audit story is trivial: you can read the rule. When it misbehaves you open the code and fix a line.
+
+Failure mode: the input changes shape and the rule silently matches nothing. Your compliance digest stops
+going out and nobody notices for three weeks — which is exactly the class of bug I wrote about in
+[duplicate Apps Script emails](/blog/apps-script-trigger-hygiene/).
+
+### 2. A learned model — statistics
+
+You do not state the rule. You show the machine examples and it infers one.
+
+"These 4,000 transactions are the ones our accountant tagged as travel. Find the pattern." That is
+classification. Forecasting cash, scoring vendor risk, flagging anomalies — same family.
+
+The output is a **probability**, not a fact. It is right 94% of the time, which is excellent for a
+suggestion and dangerous for a journal entry.
+
+Failure mode: distribution drift. It keeps answering confidently while the world moves underneath it.
+
+### 3. An LLM — a language model
+
+A model that produces text one token at a time. Large language models are why "AI" suddenly means
+something to your partners.
+
+The important property, and the one that gets glossed over: **an LLM generates the most plausible
+continuation, not the most correct one.** "The total is ₹4,82,000" is a sequence of tokens that fits the
+pattern of a sentence about totals. It is not the result of addition.
+
+That single fact determines the entire architecture of anything safe you will ever build with one.
+
+Failure mode: confident invention. It will produce a convincing invoice number that does not exist, in
+the same tone it uses for one that does.
+
+### 4. An agent — an LLM in a loop
+
+An agent is an LLM given **tools, memory and a goal**, running in a loop: plan a step, call a tool, read
+the result, decide the next step, repeat.
+
+This is genuinely different in kind, not just degree. An automation executes a path you designed. An
+agent *chooses* the path.
+
+That is powerful for open-ended work and disastrous for regulated work, because:
+
+- errors **compound** — step 4 builds on a wrong step 3
+- it is **non-deterministic** — the same request can take a different route twice
+- it costs **variable time and money** — ten tool calls, ten model calls, per run
+
+Failure mode: it does something plausible and expensive. The classic is an agent that "helpfully" creates
+three duplicate vouchers while trying to fix one.
+
+## The property that actually matters: determinism
+
+Here is the whole argument in one line:
+
+> **Automation's value in finance comes from determinism. AI's value comes from tolerance of mess.**
+
+These are opposite properties, and neither is better. They solve different halves of the problem.
+
+A reconciliation must give the same answer tomorrow as it did today, and a partner must be able to ask
+"why did this row go here" and get an answer that is not "the model felt so". That is determinism, and it
+is not a nice-to-have. It is the product.
+
+An invoice scan from a vendor whose format you have never seen has no rule to state. That is mess, and
+only a model handles it.
+
+Most real systems are both. The interesting design question is never "AI or not". It is **where the
+boundary sits**, and what the system does when the AI half is unsure.
+
+## Where each belongs
+
+| The task looks like | Use | Why |
+| --- | --- | --- |
+| A rule you can write down in a sentence | **Automation** | Cheaper, faster, explainable, testable |
+| "Sort these 40,000 rows into these 6 buckets" | **Automation** | Rules beat models when the rules exist |
+| "Read this scanned bill and pull 4 fields" | **LLM / OCR** | No rule can describe a photo of paper |
+| "Which of these 900 vendors is risky?" | **Learned model** | Genuinely statistical, no closed-form rule |
+| "Draft a reply to this client email" | **LLM** | Language is the deliverable |
+| "Research this company across 12 sources and write a note" | **Agent** | Multi-step, tools, judgment |
+| "File the return" | **None of the above** | A human signs |
+
+Read that last row twice.
+
+## The rule that saves you: models do not compute
+
+This is the most useful engineering principle in this entire post, and it is learned the hard way.
+
+**Never let a language model produce a number that matters.**
+
+Not because models are bad at arithmetic — they are bad at *being* arithmetic. An LLM produces the most
+probable next token. When it says `₹4,82,000` it has generated a number-shaped string that fits the
+context. Sometimes that is the right number, which is worse, because it teaches you to trust it.
+
+The pattern that works:
+
+> **The model routes and interprets. A deterministic tool computes. The answer comes back with its
+> source attached.**
+
+In practice, for a question like "what did we spend on freight last quarter":
+
+1. The model reads the question and produces a **query** — a list of ledger names, a date range, a
+   measure. Structured, inspectable, wrong-and-fixable.
+2. A normal program (or Tally itself) runs that query against the ledger.
+3. The model receives the result and writes the sentence around it.
+
+The number in the answer was never generated by the model. It was computed by the ledger and passed
+through. That is what "zero hallucination" has to mean if it means anything — not a property of the
+model, but **an architecture in which the model is never the source of a fact.**
+
+This is also why the [SEBI DRHP agent](/blog/post-sebi-agent/) parses fields deterministically and only
+uses a model for interpretation, and why every extracted value in the
+[invoice pipeline](/blog/post-gmail-invoice/) carries its page, method and confidence.
+
+## Do you actually need an agent?
+
+Three questions. Any "no" and the answer is automation.
+
+1. **Does the task require judgment at more than one step?** If you can draw the flowchart, build the
+   flowchart.
+2. **Are the tools real?** An agent needs APIs it can call. If the "tool" is a person opening Tally, you
+   do not have an agent, you have a to-do list.
+3. **Can you tolerate being wrong some of the time, with a human check?** If the answer must be right
+   every time, no.
+
+Most "agent" projects in Indian finance fail question 2 and never admit it. The agent is given a browser
+and told to operate a portal, which is not a tool — it is a person with a mouse, and it breaks on the
+first captcha.
+
+### The one guardrail I would not ship without
+
+**Read-only autonomy. Writes require approval.**
+
+Let it read, summarise, reconcile, suggest, draft. The moment it wants to post a voucher, send an email
+to a client, or submit a form, it produces a proposal and a human clicks. Every incident I have seen in
+production came from an agent with write access, not from one that was too cautious.
+
+Add a hard step limit and a cost cap while you are at it. An agent that cannot stop is a bill, not a
+feature.
+
+## How each layer fails
+
+| Layer | Fails by | How you catch it |
+| --- | --- | --- |
+| Automation | input shape changes, matches zero rows | row-count assertion, heartbeat, "zero results is an error" |
+| Learned model | drift; confident and slowly wrong | monitor the inputs, not just the output |
+| LLM | fabricated detail in a fluent sentence | schema validation, citation required, no free-text numbers |
+| Agent | compounding error, runaway loop | step limit, budget cap, human gate on writes |
+
+Notice that every control is boring. There is no monitoring product that saves you here. There is a
+number you compare against a known-good number, every run, and an alert when they disagree.
+
+That is the unglamorous core of trustworthy automation, and it is the same whether the component inside
+is a `VLOOKUP` or a frontier model.
+
+## What "AI-powered" usually means
+
+A translation table, from vendor language to what is actually being sold:
+
+| The claim | What it usually is |
+| --- | --- |
+| "AI-powered reconciliation" | Fuzzy string matching with a threshold |
+| "Zero hallucination" | The model retrieves; the database computes |
+| "AI agent that files your GST returns" | It drafts; a human submits |
+| "Chat with your data" | Text-to-SQL against one schema, with a query allowlist |
+| "Self-learning" | A rules table someone updates monthly |
+| "Predictive cash flow" | Moving average, possibly with a seasonality term |
+
+None of this is fraud. Several of these are good products. But the buyer who knows the mechanism asks
+better questions — about the threshold, about the fallback, about what happens on a miss.
+
+## Fix the process first
+
+The last thing worth saying, and the one that saves the most money:
+
+**AI does not fix a broken process. It accelerates it.**
+
+If three people maintain three versions of the purchase register, a model reading all three will
+confidently reconcile the wrong two. If nobody has defined what "matched" means, an agent will invent a
+definition and defend it.
+
+The order that works, every time:
+
+1. **One source of truth.** One register, one owner, one definition.
+2. **Automate the deterministic parts.** Get the boring 80% reliable first.
+3. **Add AI at the edges** — the scans, the unknown formats, the free-text narrations.
+4. **Measure.** Hours saved, exceptions caught, and the count of times it was wrong.
+
+The teams that skip to step 3 are the ones who call me eighteen months later with a system nobody
+understands and a number nobody trusts.
+
+## The better question
+
+Instead of *"can we put AI on this?"*, ask:
+
+> **"What is the smallest part of this process that a machine can get exactly right, and what do we do
+> with the part it cannot?"**
+
+That question has an answer. It usually starts with automation, ends with a model at the edge, and
+produces something an auditor will accept. The other question produces a pilot that nobody extends past
+the demo.
